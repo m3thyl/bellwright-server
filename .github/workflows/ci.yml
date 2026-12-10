@@ -89,7 +89,8 @@ jobs:
           done
 
           # 4. Fail-closed REQUIRE_SERVER_PASSWORD=1 check
-          if docker run --rm \
+          fail_rc=0
+          fail_out="$(docker run --rm \
             --read-only \
             --cap-drop ALL \
             --security-opt no-new-privileges:true \
@@ -98,10 +99,11 @@ jobs:
             --tmpfs /data:rw,uid=1000,gid=1000 \
             --user 1000:1000 \
             -e REQUIRE_SERVER_PASSWORD=1 \
-            ghcr.io/m3thyl/bellwright-server:ci 2>&1 | grep -q "REQUIRE_SERVER_PASSWORD=1"; then
-            echo "PASS: Fail-closed REQUIRE_SERVER_PASSWORD=1 guard verified."
+            ghcr.io/m3thyl/bellwright-server:ci 2>&1)" || fail_rc=$?
+          if (( fail_rc != 0 )) && grep -q "REQUIRE_SERVER_PASSWORD=1" <<< "${fail_out}"; then
+            echo "PASS: Fail-closed REQUIRE_SERVER_PASSWORD=1 guard verified (rc=${fail_rc})."
           else
-            echo "ERROR: Expected fail-closed REQUIRE_SERVER_PASSWORD=1 error." >&2
+            echo "ERROR: Expected fail-closed REQUIRE_SERVER_PASSWORD=1 error (rc=${fail_rc}): ${fail_out}" >&2
             exit 1
           fi
 
