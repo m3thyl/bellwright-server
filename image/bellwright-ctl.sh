@@ -7,6 +7,7 @@ umask 077
 
 PORT="${MIST_ADMIN_PORT:-27900}"
 SECRET_FILE="/tmp/mist_admin_secret"
+LOCK_FILE="/tmp/mist_admin.lock"
 USER_DIR="${USER_DIR:-/data/servers/default}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/bellwright}"
 STEAM_APP_ID="${STEAM_APP_ID:-4664430}"
@@ -57,10 +58,14 @@ EOF
 }
 
 server_is_running() {
-  if (exec 9<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null; then
+  if pgrep -f "BellwrightServer-Win64-Shipping.exe" >/dev/null 2>&1; then
     return 0
   fi
-  if pgrep -f "BellwrightServer-Win64-Shipping.exe" >/dev/null 2>&1; then
+  if (
+    exec 4>"${LOCK_FILE}" 2>/dev/null || exit 1
+    flock -w 5 4 || exit 1
+    exec 9<>"/dev/tcp/127.0.0.1/${PORT}" 2>/dev/null
+  ); then
     return 0
   fi
   return 1
@@ -75,8 +80,11 @@ mist_rpc() {
   secret="$(tr -d '\r\n' < "${SECRET_FILE}")"
   [[ -n "${secret}" ]] || { echo "ERROR: Empty admin secret in ${SECRET_FILE}" >&2; exit 1; }
 
+  { exec 4>"${LOCK_FILE}"; } 2>/dev/null || { echo "ERROR: Cannot open Mist admin lock file ${LOCK_FILE}" >&2; exit 1; }
+  trap 'exec 3>&- 3<&- 4>&- 2>/dev/null || true' RETURN
+  flock -w 25 4 || { echo "ERROR: Timed out waiting for Mist admin lock (${LOCK_FILE})" >&2; exit 1; }
+
   { exec 3<>"/dev/tcp/127.0.0.1/${PORT}"; } 2>/dev/null || { echo "ERROR: Cannot connect to Mist admin socket on 127.0.0.1:${PORT}" >&2; exit 1; }
-  trap 'exec 3>&- 3<&- 2>/dev/null || true' RETURN
 
   local auth_req auth_resp req resp
   auth_req="$(jq -nc --arg s "${secret}" '{secret: $s}')"

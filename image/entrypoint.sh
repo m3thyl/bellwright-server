@@ -26,6 +26,7 @@ umask 077
 : "${LOG_RETENTION_COUNT:=14}"
 : "${SAVE_SNAPSHOT_RETENTION:=10}"
 : "${UE_LOG_CMDS:=LogSteamSocketsAPI Off, LogNet Warning}"
+: "${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM:=1}"
 : "${UE_INI_OVERRIDES:=}"
 : "${UE_PERF_THREADS:=0}"
 : "${UE_WORKER_THREADS:=}"
@@ -394,7 +395,7 @@ print_debug_diagnostics() {
   Config        : PLATFORM_MODE=${PLATFORM_MODE}, PULL_UPDATES=${PULL_UPDATES}, VALIDATE_ON_UPDATE=${VALIDATE_ON_UPDATE}, STEAMCMD_RETRIES=${STEAMCMD_RETRIES}, STEAM_BRANCH=${STEAM_BRANCH:-public}
   Ports         : GAME=${GAME_PORT}/udp, QUERY=${QUERY_PORT}/udp, PING=${PING_PORT}/udp, MIST_ADMIN=127.0.0.1:${MIST_ADMIN_PORT}/tcp
   Limits/Logs   : MAX_PLAYERS=${MAX_PLAYERS}, FPS_CAP=${FPS_CAP}, WINEFSYNC=${WINEFSYNC}, MAX_HEARTBEAT_AGE_MS=${MAX_HEARTBEAT_AGE_MS}, SAVE_SNAPSHOT_RETENTION=${SAVE_SNAPSHOT_RETENTION}, LOG_RETENTION_COUNT=${LOG_RETENTION_COUNT}
-  UE Flags      : UE_PERF_THREADS=${UE_PERF_THREADS}, UE_WORKER_THREADS=${UE_WORKER_THREADS:-auto}, UE_LOG_CMDS=${UE_LOG_CMDS:-none}, UE_INI_OVERRIDES=${#EXTRA_INI_ARGS[@]} override(s), GAME_SETTINGS=${#DECLARATIVE_SETTINGS[@]} override(s), WORKSHOP_MODS=${#WORKSHOP_MOD_IDS[@]} configured
+  UE Flags      : UE_PERF_THREADS=${UE_PERF_THREADS}, UE_WORKER_THREADS=${UE_WORKER_THREADS:-auto}, UE_LOG_CMDS=${UE_LOG_CMDS:-none}, SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM=${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}, UE_INI_OVERRIDES=${#EXTRA_INI_ARGS[@]} override(s), GAME_SETTINGS=${#DECLARATIVE_SETTINGS[@]} override(s), WORKSHOP_MODS=${#WORKSHOP_MOD_IDS[@]} configured
   Secrets       : REQUIRE_SERVER_PASSWORD=${REQUIRE_SERVER_PASSWORD}, server_password=${pw_status}, steam_beta_password=${beta_pw_status}
 [entrypoint] ====================================================
 EOF
@@ -452,12 +453,18 @@ fi
 # shellcheck disable=SC2329
 admin_shutdown() {
   [[ -n "${MIST_ADMIN_SECRET:-}" ]] || return 1
-  exec 3<>"/dev/tcp/127.0.0.1/${MIST_ADMIN_PORT}" 2>/dev/null || return 1
+  local lock_file="/tmp/mist_admin.lock"
+  exec 4>"${lock_file}" 2>/dev/null || true
+  flock -w 10 4 2>/dev/null || true
+  if ! exec 3<>"/dev/tcp/127.0.0.1/${MIST_ADMIN_PORT}" 2>/dev/null; then
+    exec 4>&- 2>/dev/null || true
+    return 1
+  fi
   printf '{"secret":"%s"}\n' "${MIST_ADMIN_SECRET}" >&3
   IFS= read -r -t 5 -u 3 _ || true
   printf '{"id":1,"cmd":"shutdown"}\n' >&3
   IFS= read -r -t 5 -u 3 _ || true
-  exec 3>&- 3<&- 2>/dev/null || true
+  exec 3>&- 3<&- 4>&- 2>/dev/null || true
 }
 
 # shellcheck disable=SC2329
@@ -477,7 +484,7 @@ cleanup() {
     if kill -0 "${CHILD_PID}" 2>/dev/null; then
       kill -KILL "${CHILD_PID}" 2>/dev/null || true
     fi
-    rm -f /tmp/mist_admin_secret
+    rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock
     exit 143
   fi
   if [[ -n "${SERVER_PID}" ]]; then
@@ -501,7 +508,7 @@ cleanup() {
     fi
   fi
   wineserver -w 2>/dev/null || true
-  rm -f /tmp/mist_admin_secret
+  rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock
   echo "[entrypoint] Shutdown complete."
   if (( graceful == 1 )); then
     exit 0
@@ -1108,6 +1115,12 @@ prune_logs() {
       rm -f -- "${old_log}"
     done
   fi
+  mapfile -t dump_files < <(find "${dir}" -maxdepth 1 -type f -name 'SaveDump*.csv' -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{print $2}')
+  if (( ${#dump_files[@]} > LOG_RETENTION_COUNT )); then
+    for old_dump in "${dump_files[@]:LOG_RETENTION_COUNT}"; do
+      rm -f -- "${old_dump}"
+    done
+  fi
 }
 
 prune_crash_dirs() {
@@ -1142,7 +1155,16 @@ fi
 
 EXTRA_LOG_ARGS=()
 if [[ -n "${UE_LOG_CMDS}" ]]; then
-  EXTRA_LOG_ARGS=(-LogCmds="${UE_LOG_CMDS}")
+  EXTRA_LOG_ARGS+=(-LogCmds="${UE_LOG_CMDS}")
+  while IFS= read -r raw_log_cmd; do
+    log_entry="${raw_log_cmd//$'\r'/}"
+    log_entry="${log_entry#"${log_entry%%[![:space:]]*}"}"
+    log_entry="${log_entry%"${log_entry##*[![:space:]]}"}"
+    [[ -n "${log_entry}" ]] || continue
+    if [[ "${log_entry}" =~ ^([A-Za-z0-9_]+)[[:space:]]+([A-Za-z]+)$ ]]; then
+      EXTRA_LOG_ARGS+=("-ini:Engine:[Core.Log]:${BASH_REMATCH[1]}=${BASH_REMATCH[2]}")
+    fi
+  done < <(printf '%s\n' "${UE_LOG_CMDS}" | tr ',;' '\n')
 fi
 
 EXTRA_PERF_ARGS=()
@@ -1160,24 +1182,31 @@ fi
 cd "${INSTALL_DIR}/Bellwright/Binaries/Win64" || exit 1
 TS="$(date -u +%Y.%m.%d-%H.%M.%S)"
 echo "[entrypoint] Starting BellwrightServer-Win64-Shipping.exe (headless Wine, PLATFORM_MODE=${PLATFORM_MODE}, WINEFSYNC=${WINEFSYNC}, UE_PERF_THREADS=${UE_PERF_THREADS})..."
-wine "./BellwrightServer-Win64-Shipping.exe" \
-  "Karvenia_08?listen?MaxSessionPlayers=${MAX_PLAYERS}" \
-  -PlatformMode="${PLATFORM_MODE}" \
-  "${EXTRA_PLATFORM_ARGS[@]}" \
-  -ServerName="${SERVER_NAME}" \
-  -SaveFile="${SAVE_FILE}" \
-  -UserDir="${USERDIR_WIN}" \
-  -ModsDir="${MODSDIR_WIN}" \
-  -Port="${GAME_PORT}" \
-  -QueryPort="${QUERY_PORT}" \
-  -PingPort="${PING_PORT}" \
-  -ServerFpsCap="${FPS_CAP}" \
-  -nullrhi \
-  -unattended \
-  "${EXTRA_PERF_ARGS[@]}" \
-  "${EXTRA_LOG_ARGS[@]}" \
-  "${EXTRA_INI_ARGS[@]}" \
-  -LOG="Bellwright-${TS}.log" &
+WINE_ARGS=(
+  "./BellwrightServer-Win64-Shipping.exe"
+  "Karvenia_08?listen?MaxSessionPlayers=${MAX_PLAYERS}"
+  -PlatformMode="${PLATFORM_MODE}"
+  "${EXTRA_PLATFORM_ARGS[@]}"
+  -ServerName="${SERVER_NAME}"
+  -SaveFile="${SAVE_FILE}"
+  -UserDir="${USERDIR_WIN}"
+  -ModsDir="${MODSDIR_WIN}"
+  -Port="${GAME_PORT}"
+  -QueryPort="${QUERY_PORT}"
+  -PingPort="${PING_PORT}"
+  -ServerFpsCap="${FPS_CAP}"
+  -nullrhi
+  -unattended
+  "${EXTRA_PERF_ARGS[@]}"
+  "${EXTRA_LOG_ARGS[@]}"
+  "${EXTRA_INI_ARGS[@]}"
+  -LOG="Bellwright-${TS}.log"
+)
+if is_true "${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}"; then
+  wine "${WINE_ARGS[@]}" > >(grep --line-buffered -vF 'GetAdaptersAddresses failed - Invalid data.') 2>&1 &
+else
+  wine "${WINE_ARGS[@]}" &
+fi
 SERVER_PID=$!
 
 reconcile_game_settings() {
@@ -1240,5 +1269,5 @@ if [[ -n "${SETTINGS_SYNC_PID}" ]]; then
   SETTINGS_SYNC_PID=""
 fi
 wineserver -w 2>/dev/null || true
-rm -f /tmp/mist_admin_secret
+rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock
 exit "${EXIT_CODE}"

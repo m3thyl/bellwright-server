@@ -143,7 +143,8 @@ Apply `.env` changes with `docker compose up -d` (not `docker compose restart`).
 | `UE_INI_OVERRIDES` | *(empty)* | Semicolon-separated UE5 `-ini:Config:[Section]:Key=Value` overrides. |
 | `UE_PERF_THREADS` | `0` | Set `1` to enable `-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS`. |
 | `UE_WORKER_THREADS` | *(empty)* | Optional explicit `-NumberOfWorkerThreadsServer=<1..128>`. |
-| `UE_LOG_CMDS` | `LogSteamSocketsAPI Off, LogNet Warning` | UE5 `-LogCmds` filter to suppress verbose socket log spam. |
+| `UE_LOG_CMDS` | `LogSteamSocketsAPI Off, LogNet Warning` | UE5 `-LogCmds` / `[Core.Log]` filter to suppress verbose socket log spam. |
+| `SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM` | `1` | Filters repetitive Wine `GetAdaptersAddresses failed - Invalid data.` stdout noise during active Steam P2P sessions. |
 | `WINEFSYNC` | `1` | Enables Wine `fsync` (futex2) synchronization. |
 | `MAX_HEARTBEAT_AGE_MS` | `30000` | Maximum `GameThread` heartbeat age (ms) before `HEALTHCHECK` marks container unhealthy. |
 | `SAVE_SNAPSHOT_RETENTION` | `10` | Number of deduplicated pre-boot `savepoint-*.tar.gz` archives to keep. |

@@ -135,6 +135,8 @@ After a major Bellwright patch, inspect `World_auto.sav` for size bloat or unkno
 ./scripts/ctl.sh exec "mist.DumpSaveFile World_auto.sav"
 ```
 
+Dumps are written to `Saved/Logs/SaveDump_*.csv` (20+ MiB per run) and automatically rotated to `LOG_RETENTION_COUNT` on container restart.
+
 ---
 
 ## 4. Live Gameplay Settings Management (`settings` & `set`)

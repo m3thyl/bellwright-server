@@ -7,13 +7,17 @@ PORT="${MIST_ADMIN_PORT:-27900}"
 MAX_HEARTBEAT_AGE_MS="${MAX_HEARTBEAT_AGE_MS:-30000}"
 [[ "${MAX_HEARTBEAT_AGE_MS}" =~ ^[0-9]+$ ]] || MAX_HEARTBEAT_AGE_MS=30000
 SECRET_FILE="/tmp/mist_admin_secret"
+LOCK_FILE="/tmp/mist_admin.lock"
 
 [[ -r "${SECRET_FILE}" ]] || exit 1
 SECRET="$(tr -d '\r\n' < "${SECRET_FILE}")"
 [[ -n "${SECRET}" ]] || exit 1
 
+exec 4>"${LOCK_FILE}" 2>/dev/null || exit 1
+trap 'exec 3>&- 3<&- 4>&- 2>/dev/null || true' EXIT
+flock -w 8 4 || exit 1
+
 exec 3<>"/dev/tcp/127.0.0.1/${PORT}" 2>/dev/null || exit 1
-trap 'exec 3>&- 3<&- 2>/dev/null || true' EXIT
 
 auth_req="$(jq -nc --arg s "${SECRET}" '{secret: $s}')"
 printf '%s\n' "${auth_req}" >&3

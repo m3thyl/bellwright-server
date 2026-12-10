@@ -35,7 +35,11 @@ case "${cmd}" in
       echo "ERROR: ${CONTAINER_NAME} is currently running. Stop it first ('docker compose stop') before restoring a savepoint." >&2
       exit 1
     fi
-    exec docker compose run --rm --no-deps --entrypoint bellwright-ctl bellwright restore "$@"
+    run_flags=(--rm --no-deps --entrypoint bellwright-ctl)
+    if [[ ! -t 0 || ! -t 1 ]]; then
+      run_flags=(-T "${run_flags[@]}")
+    fi
+    exec docker compose run "${run_flags[@]}" bellwright restore "$@"
     ;;
 
   backups|update-check|mods)
@@ -46,7 +50,11 @@ case "${cmd}" in
       fi
       exec docker exec "${docker_flags[@]}" "${CONTAINER_NAME}" bellwright-ctl "${cmd}" "$@"
     else
-      exec docker compose run --rm --no-deps --entrypoint bellwright-ctl bellwright "${cmd}" "$@"
+      run_flags=(--rm --no-deps --entrypoint bellwright-ctl)
+      if [[ ! -t 0 || ! -t 1 ]]; then
+        run_flags=(-T "${run_flags[@]}")
+      fi
+      exec docker compose run "${run_flags[@]}" bellwright "${cmd}" "$@"
     fi
     ;;
 
