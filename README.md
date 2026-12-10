@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform: linux/amd64](https://img.shields.io/badge/platform-linux%2Famd64-lightgrey.svg)](https://github.com/m3thyl/bellwright-server)
 
-Hardened, rootless-ready Docker image and Compose stack for the **Bellwright Dedicated Server** (Steam App ID `4664430`), running headless 64-bit Wine 10.0 on Debian 13 (`trixie`) with zero `i386`/`wine32` or `Xvfb` bloat.
+Hardened, rootless-ready Docker image and Compose stack for the **Bellwright Dedicated Server** (Steam App ID `4664430`), running pure 64-bit **Wine 11.0** (`ntsync`-ready) on Debian 13 (`trixie`) with zero `i386`/`wine32` or `Xvfb` bloat.
 
 - **Registry (GHCR):** `ghcr.io/m3thyl/bellwright-server:latest`
 
@@ -16,7 +16,8 @@ Hardened, rootless-ready Docker image and Compose stack for the **Bellwright Ded
 - **Steam SDR Zero-NAT & Crossplay:** Default `PLATFORM_MODE=Steam` passes official `-SteamServer=1` Valve SDR relay flags (no router port forwarding required); `PLATFORM_MODE=Crossplay` enables Epic Online Services.
 - **Built-In Admin CLI (`bellwright-ctl`):** Live `status`, `save`, `broadcast`, `countdown`, `settings`, `set`, `rename`, `cheats`, `exec`, `snapshot`, `backups`, `restore`, `update-check`, `update --if-empty`, and `mods list|check` over loopback-only Mist admin TCP (`127.0.0.1:27900`).
 - **Declarative Workshop Mods & Gameplay Settings:** Sync Steam Workshop mods (`WORKSHOP_MODS`, App ID `1812450`) atomically in priority order while preserving local Modkit folders, and reconcile all 23 gameplay settings via `GAME_SETTINGS`.
-- **Self-Healing SteamCMD & Deadlock Watchdog:** Cold-cache fix (`+app_info_update 1 +app_info_print`), automatic retry + corrupt/denied `.acf` recovery, `StateFlags == 4` guard, deduplicated pre-boot `savepoint-*.tar.gz` archives, graceful `SIGTERM` world-save flush, and L7 `GameThread` deadlock `HEALTHCHECK`.
+- **Self-Healing SteamCMD & Deadlock Watchdog:** Cold-cache fix (`+app_info_update 1 +app_info_print`), automatic retry + corrupt/denied `.acf` recovery, `StateFlags == 4` guard, deduplicated pre-boot `savepoint-*.tar.gz` archives (with zero-byte/truncated `.sav` corruption protection), graceful `SIGTERM` world-save flush, and L7 `GameThread` deadlock `HEALTHCHECK`.
+- **Optional Linux `/dev/ntsync` Kernel Sync:** On Linux 6.14+ hosts with `/dev/ntsync`, uncomment `devices: ["/dev/ntsync:/dev/ntsync"]` in [compose.yaml](compose.yaml) for kernel-level Wine 11 thread synchronization (automatically falls back to `wineserver` on older kernels).
 
 ## Requirements
 
@@ -214,6 +215,7 @@ docker compose run --rm --no-deps -e DEBUG=exit bellwright
 - **[contrib/nftables/bellwright-egress-guard.sh](contrib/nftables/bellwright-egress-guard.sh):** Optional Linux `nftables` ingress rate-limiter + `br-bellwright` lateral-movement & WAN-egress allowlist guard.
 - **[contrib/backups/backup-bellwright.sh](contrib/backups/backup-bellwright.sh):** Optional crash-consistent `zstd` (+ optional `age` encryption) cold backup script with idle-day deduplication and [verify-backup.sh](contrib/backups/verify-backup.sh).
 - **[contrib/systemd/](contrib/systemd/bellwright-server.service):** Optional `systemd` service & timer unit examples for `/opt/bellwright-server`.
+- **[contrib/unraid/bellwright-server.xml](contrib/unraid/bellwright-server.xml):** Optional Unraid Community Apps XML template (`99:100`, hardened runtime flags, UDP ports, and masked password field).
 
 ## License
 

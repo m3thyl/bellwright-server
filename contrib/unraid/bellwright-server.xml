@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>bellwright-server</Name>
+  <Repository>ghcr.io/m3thyl/bellwright-server:latest</Repository>
+  <Registry>https://github.com/m3thyl/bellwright-server/pkgs/container/bellwright-server</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/m3thyl/bellwright-server/issues</Support>
+  <Project>https://github.com/m3thyl/bellwright-server</Project>
+  <Overview>Hardened, rootless-ready Bellwright Dedicated Server (Steam App ID 4664430) running pure 64-bit Wine 11.0 on Debian 13 (trixie) with built-in Mist admin CLI (bellwright-ctl), declarative Steam Workshop mod sync, L7 GameThread deadlock healthcheck, and optional /dev/ntsync kernel synchronization. Requires an x86-64 CPU with AVX2.</Overview>
+  <Category>GameServers:</Category>
+  <ExtraParams>--user 99:100 --init --stop-timeout 45 --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m --memory 16g --pids-limit 512</ExtraParams>
+  <Config Name="Game Port (UDP)" Target="7850" Default="7850" Mode="udp" Description="Primary Bellwright game UDP port." Type="Port" Display="always" Required="true" Mask="false">7850</Config>
+  <Config Name="Steam Query Port (UDP)" Target="27165" Default="27165" Mode="udp" Description="Steam server query UDP port." Type="Port" Display="always" Required="true" Mask="false">27165</Config>
+  <Config Name="Server Browser Ping Port (UDP)" Target="27265" Default="27265" Mode="udp" Description="Bellwright server browser ping UDP port." Type="Port" Display="always" Required="true" Mask="false">27265</Config>
+  <Config Name="Game Files" Target="/opt/bellwright" Default="/mnt/user/appdata/bellwright/game_files" Mode="rw" Description="Persistent SteamCMD installation directory (~8 GiB). Must be writable by UID:GID 99:100." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bellwright/game_files</Config>
+  <Config Name="Server Data" Target="/data" Default="/mnt/user/appdata/bellwright/server_data" Mode="rw" Description="Persistent world saves, backups, mods, logs, and Wine prefix. Must be writable by UID:GID 99:100." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bellwright/server_data</Config>
+  <Config Name="Server Name" Target="SERVER_NAME" Default="Bellwright Dedicated Server" Description="Server name displayed in the in-game browser." Type="Variable" Display="always" Required="true" Mask="false">Bellwright Dedicated Server</Config>
+  <Config Name="Server Join Password" Target="SERVER_PASSWORD" Default="" Description="Required when REQUIRE_SERVER_PASSWORD=1 (fail-closed by default)." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Platform Mode" Target="PLATFORM_MODE" Default="Steam" Description="Steam (Valve SDR relay, no port forwarding), Crossplay (EOS for Steam + Xbox PC App), or Xbox." Type="Variable" Display="always" Required="true" Mask="false">Steam</Config>
+  <Config Name="Max Players" Target="MAX_PLAYERS" Default="8" Description="Maximum concurrent players (MaxSessionPlayers)." Type="Variable" Display="always" Required="false" Mask="false">8</Config>
+  <Config Name="Timezone" Target="TZ" Default="UTC" Description="Container timezone (e.g. UTC, America/Chicago)." Type="Variable" Display="always" Required="false" Mask="false">UTC</Config>
+  <Config Name="Declarative Gameplay Settings" Target="GAME_SETTINGS" Default="" Description="Optional semicolon-separated gameplay overrides (e.g. raid_frequency=Low;food_spoilage_speed=0.5)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Steam Workshop Mods" Target="WORKSHOP_MODS" Default="" Description="Optional comma-separated Steam Workshop IDs (App ID 1812450), highest priority first." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Auto-Update Interval (Minutes)" Target="AUTO_UPDATE_INTERVAL_MINUTES" Default="0" Description="Optional in-container update check interval (0 = disabled, or &gt;= 5 minutes; skips when players online)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Lifecycle Webhook URL" Target="WEBHOOK_URL" Default="" Description="Optional Discord, Slack, or generic JSON webhook URL (redacted everywhere)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+</Container>

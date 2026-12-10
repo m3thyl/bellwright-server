@@ -51,6 +51,7 @@ REQUIRED_FILES=(
   contrib/systemd/bellwright-backup.timer
   contrib/systemd/bellwright-auto-update.service
   contrib/systemd/bellwright-auto-update.timer
+  contrib/unraid/bellwright-server.xml
   docs/ADMIN-GUIDE.md
   .github/dependabot.yml
   .github/ISSUE_TEMPLATE/bug_report.yml
@@ -128,6 +129,8 @@ if "rm -rf /var/lib/apt/lists/*" not in dockerfile_text:
     errors.append("image/Dockerfile: must clean /var/lib/apt/lists/*")
 if "jq" not in dockerfile_text or "curl" not in dockerfile_text or "/usr/local/bin/bellwright-ctl" not in dockerfile_text:
     errors.append("image/Dockerfile: must install curl, jq, and /usr/local/bin/bellwright-ctl")
+if "wine-stable-amd64" not in dockerfile_text:
+    errors.append("image/Dockerfile: must install pure 64-bit wine-stable-amd64")
 if "chmod a-s" not in dockerfile_text or "setcap -r" not in dockerfile_text:
     errors.append("image/Dockerfile: must strip SUID/SGID bits and Linux file capabilities at build time")
 if "org.opencontainers.image.source" not in dockerfile_text or "org.opencontainers.image.licenses" not in dockerfile_text:
@@ -182,6 +185,8 @@ for snippet in (
     "WEBHOOK_URL_FILE",
     "AUTO_UPDATE_INTERVAL_MINUTES",
     "SETUP_ONLY",
+    "sav_is_truncated_or_zeroed",
+    "/dev/ntsync",
 ):
     if snippet not in entry_text:
         errors.append(f"image/entrypoint.sh: missing required operational guard/feature {snippet!r}")

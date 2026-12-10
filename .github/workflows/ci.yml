@@ -57,7 +57,7 @@ jobs:
               ghcr.io/m3thyl/bellwright-server:ci 2>&1)"
             printf '%s\n' "${out}"
             grep -q "uid=${uid_gid%%:*}" <<< "${out}"
-            grep -q "Wine          : wine-" <<< "${out}"
+            grep -q "Wine          : wine-11\." <<< "${out}"
 
             # 2. SERVER_PASSWORD fallback notice + strict redaction
             secret_val="CiRedactionProbe98765"
@@ -207,6 +207,33 @@ jobs:
             '
           wait "${mock_pid}"
           echo "PASS: Mist async-event frame skipping, raw RPC, and Prometheus metrics verified."
+
+          # 7. Zero-byte/truncated .sav pre-boot savepoint corruption guard smoke test
+          trunc_out="$(docker run --rm \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+            --tmpfs /opt/bellwright:rw,uid=1000,gid=1000 \
+            --tmpfs /data:rw,uid=1000,gid=1000 \
+            --user 1000:1000 \
+            -e SETUP_ONLY=1 \
+            -e PULL_UPDATES=0 \
+            --entrypoint bash \
+            ghcr.io/m3thyl/bellwright-server:ci -c '
+              set -Eeuo pipefail
+              mkdir -p /opt/bellwright/Bellwright/Binaries/Win64 /opt/bellwright/steamapps /data/servers/default/Saved/SaveGames /data/servers/default/Backups
+              touch /opt/bellwright/Bellwright/Binaries/Win64/BellwrightServer-Win64-Shipping.exe
+              printf "\"AppState\"\n{\n  \"appid\" \"4664430\"\n  \"buildid\" \"1\"\n  \"StateFlags\" \"4\"\n}\n" > /opt/bellwright/steamapps/appmanifest_4664430.acf
+              : > /data/servers/default/Saved/SaveGames/World_auto.sav
+              /usr/local/bin/entrypoint.sh 2>&1
+              if compgen -G "/data/servers/default/Backups/savepoint-*-preboot.tar.gz" >/dev/null; then
+                echo "ERROR: Created pre-boot savepoint for 0-byte World_auto.sav!" >&2
+                exit 1
+              fi
+            ')"
+          grep -q "appears truncated or zero-filled; skipping pre-boot savepoint rotation" <<< "${trunc_out}"
+          echo "PASS: Zero-byte/truncated .sav pre-boot savepoint guard verified."
 
       - name: Run Trivy image vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

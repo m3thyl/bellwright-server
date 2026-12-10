@@ -1064,6 +1064,12 @@ EOF
       [[ "${local_slot}" == "${SAVE_FILE}_auto.sav_"* ]] || local_slot="${SAVE_FILE}_auto.sav_${local_slot}"
       src="${SAVE_DIR}/${local_slot}"
       [[ -f "${src}" ]] || { echo "ERROR: Rolling save backup not found: ${src}" >&2; exit 1; }
+      src_size="$(stat -c '%s' "${src}" 2>/dev/null || echo 0)"
+      src_hdr="$(od -An -tx1 -N4 "${src}" 2>/dev/null | tr -d ' \n' || true)"
+      if (( src_size < 64 )) || [[ "${src_hdr}" == "00000000" ]]; then
+        echo "ERROR: Rolling save backup ${src} is empty or zero-filled; refusing to overwrite ${SAVE_FILE}_auto.sav." >&2
+        exit 1
+      fi
       cp -f "${src}" "${SAVE_DIR}/${SAVE_FILE}_auto.sav"
       chmod 0600 "${SAVE_DIR}/${SAVE_FILE}_auto.sav"
       echo "[bellwright-ctl] PASS: Restored ${local_slot} -> ${SAVE_FILE}_auto.sav"

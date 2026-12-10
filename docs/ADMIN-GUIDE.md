@@ -73,7 +73,7 @@ Run live commands with `docker exec bellwright-server bellwright-ctl <command>` 
 ./scripts/ctl.sh snapshot before-brigand-raid
 ```
 
-- **Automatic Deduplicated Pre-Boot Savepoints:** On every container start/restart, `entrypoint.sh` hashes `Saved/SaveGames` (`.last-preboot.sha256`). If the saves changed since the last boot, it archives `Saved/SaveGames` + `Saved/Config` (excluding `CrashReportClient`) into `/data/servers/default/Backups/savepoint-<UTC_TS>-preboot.tar.gz` (`0600`, keeping the newest `SAVE_SNAPSHOT_RETENTION=10` archives). Crash loops without save changes skip duplicate archiving so older good savepoints are never rotated out.
+- **Automatic Deduplicated Pre-Boot Savepoints:** On every container start/restart, `entrypoint.sh` hashes `Saved/SaveGames` (`.last-preboot.sha256`). If the primary save (`<SAVE_FILE>_auto.sav`) appears truncated (`< 64` bytes) or zero-filled, pre-boot rotation is skipped with a warning so healthy archives are never rotated out. Otherwise, if saves changed since the last boot, it archives `Saved/SaveGames` + `Saved/Config` (excluding `CrashReportClient`) into `/data/servers/default/Backups/savepoint-<UTC_TS>-preboot.tar.gz` (`0600`, keeping the newest `SAVE_SNAPSHOT_RETENTION=10` archives).
 - **Optional Cold Backups:** Pair with [contrib/backups/backup-bellwright.sh](../contrib/backups/backup-bellwright.sh) (`zstd` + optional `age` encryption, verified with [contrib/backups/verify-backup.sh](../contrib/backups/verify-backup.sh)) and [contrib/systemd/bellwright-backup.timer](../contrib/systemd/bellwright-backup.timer).
 
 ### 3.2 Rolling Back to an Earlier Save Point

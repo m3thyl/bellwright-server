@@ -2,8 +2,8 @@ FROM cm2network/steamcmd:root@sha256:e6b6b3503bf0e41feafe12dc709c90151afba193e12
 
 USER root
 
-# Debian 13 (trixie) provides Wine 10.0; headless UE5 (-nullrhi -unattended) runs
-# without Xvfb/xauth or 32-bit wine32 packages (64-bit Win64 server, WINEARCH=win64).
+# Pure 64-bit Wine 11.0 Stable (wine-stable-amd64, zero i386/wine32, zero Xvfb) with
+# mainline Linux /dev/ntsync kernel synchronization support (Linux 6.14+).
 # Package installation stays above ARG BELLWRIGHT_UID/GID so custom UIDs reuse this layer.
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends && \
@@ -15,9 +15,27 @@ RUN apt-get update && \
       jq \
       openssl \
       procps \
-      tar \
-      wine \
-      wine64 && \
+      tar && \
+    mkdir -p /etc/apt/keyrings && \
+    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
+    echo "d965d646defe94b3dfba6d5b4406900ac6c81065428bf9d9303ad7a72ee8d1b8  /etc/apt/keyrings/winehq-archive.key" | sha256sum -c - && \
+    chmod 0644 /etc/apt/keyrings/winehq-archive.key && \
+    printf 'Types: deb\nURIs: https://dl.winehq.org/wine-builds/debian\nSuites: trixie\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/winehq-archive.key\n' \
+      > /etc/apt/sources.list.d/winehq-trixie.sources && \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
+      libfontconfig1 \
+      libfreetype6 \
+      libgnutls30t64 \
+      wine-stable-amd64 && \
+    (cd /tmp && apt-get download wine-stable && dpkg-deb -x wine-stable_*.deb / && rm -f /tmp/wine-stable_*.deb) && \
+    for b in wine wineboot wineserver regedit winecfg winepath; do \
+      [ -e "/opt/wine-stable/bin/${b}" ] && ln -sf "/opt/wine-stable/bin/${b}" "/usr/local/bin/${b}"; \
+    done && \
+    ln -sf /opt/wine-stable/bin/wine /usr/local/bin/wine64 && \
+    /usr/local/bin/wine --version | grep -q '^wine-11\.' && \
+    [ -z "$(dpkg --print-foreign-architectures)" ] && \
+    apt-get check && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* && \
     if command -v getcap >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then \
       getcap -r / 2>/dev/null | sed 's/ .*//' | while IFS= read -r cap_bin; do \
@@ -58,7 +76,7 @@ ARG OCI_REVISION=unknown
 ARG OCI_CREATED=unknown
 
 LABEL org.opencontainers.image.title="Bellwright Dedicated Server" \
-      org.opencontainers.image.description="Hardened, non-root Bellwright Dedicated Server (Steam App ID 4664430) on Debian 13 + 64-bit Wine 10.0 with built-in Mist admin CLI, Workshop mod sync, and L7 deadlock healthcheck." \
+      org.opencontainers.image.description="Hardened, non-root Bellwright Dedicated Server (Steam App ID 4664430) on Debian 13 + 64-bit Wine 11.0 (ntsync-ready) with built-in Mist admin CLI, Workshop mod sync, and L7 deadlock healthcheck." \
       org.opencontainers.image.url="https://github.com/m3thyl/bellwright-server" \
       org.opencontainers.image.source="https://github.com/m3thyl/bellwright-server" \
       org.opencontainers.image.documentation="https://github.com/m3thyl/bellwright-server#readme" \

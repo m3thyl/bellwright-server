@@ -258,6 +258,14 @@ CHILD_PID=""
 SETTINGS_SYNC_PID=""
 AUTO_UPDATE_PID=""
 CPU_ISA_STATUS="unknown"
+WINE_SYNC_MODE="wineserver (/dev/ntsync not mounted)"
+if [[ -c /dev/ntsync ]]; then
+  if [[ -r /dev/ntsync && -w /dev/ntsync ]]; then
+    WINE_SYNC_MODE="ntsync (/dev/ntsync active)"
+  else
+    WINE_SYNC_MODE="wineserver (/dev/ntsync permission denied for UID $(id -u))"
+  fi
+fi
 SERVER_PASSWORD_NOTICE_LOGGED=0
 ACTIVE_WEBHOOK_URL=""
 WEBHOOK_SOURCE="not present"
@@ -526,7 +534,7 @@ print_debug_diagnostics() {
   cat <<EOF
 [entrypoint] === Bellwright Diagnostic Summary (DEBUG=${DEBUG}) ===
   OS / Kernel   : $(uname -srmo)
-  Wine          : ${wine_ver}
+  Wine          : ${wine_ver} (sync=${WINE_SYNC_MODE})
   CPU           : ${cpu_model} ($(nproc 2>/dev/null || echo "?") logical cores, ISA=${CPU_ISA_STATUS}, CPU_MHZ=${CPU_MHZ:-auto})
   Memory (MiB)  : effective=${EFF_RAM_MIB}, cgroup_limit=${CGROUP_LIMIT_MIB}, host_avail=${MEM_AVAIL_MIB}, host_total=${MEM_TOTAL_MIB}
   Disk Free     : ${INSTALL_DIR}=${install_mib} MiB, ${USER_DIR}=${data_mib} MiB, /tmp=${tmp_mib} MiB
@@ -828,9 +836,25 @@ else
 fi
 unset pw pw_source SERVER_PASSWORD
 
+sav_is_truncated_or_zeroed() {
+  local f="$1" sz=0 hdr=""
+  [[ -f "${f}" ]] || return 1
+  sz="$(stat -c '%s' "${f}" 2>/dev/null || echo 0)"
+  if (( sz < 64 )); then
+    return 0
+  fi
+  hdr="$(od -An -tx1 -N4 "${f}" 2>/dev/null | tr -d ' \n' || true)"
+  [[ "${hdr}" == "00000000" ]]
+}
+
 create_boot_savepoint() {
   (( SAVE_SNAPSHOT_RETENTION > 0 )) || return 0
   if ! grep -q . < <(find "${USER_DIR}/Saved/SaveGames" -maxdepth 1 -type f -name '*.sav*' 2>/dev/null); then
+    return 0
+  fi
+  local primary_sav="${USER_DIR}/Saved/SaveGames/${SAVE_FILE}_auto.sav"
+  if sav_is_truncated_or_zeroed "${primary_sav}"; then
+    echo "[entrypoint] WARNING: Primary save ${primary_sav} appears truncated or zero-filled; skipping pre-boot savepoint rotation to protect existing healthy archives in ${USER_DIR}/Backups (use 'bellwright-ctl backups' / 'bellwright-ctl restore backup0' to inspect or roll back)." >&2
     return 0
   fi
   local -a paths=("Saved/SaveGames")
@@ -1343,7 +1367,7 @@ fi
 
 cd "${INSTALL_DIR}/Bellwright/Binaries/Win64" || exit 1
 TS="$(date -u +%Y.%m.%d-%H.%M.%S)"
-echo "[entrypoint] Starting BellwrightServer-Win64-Shipping.exe (headless Wine, PLATFORM_MODE=${PLATFORM_MODE}, WINEFSYNC=${WINEFSYNC}, UE_PERF_THREADS=${UE_PERF_THREADS})..."
+echo "[entrypoint] Starting BellwrightServer-Win64-Shipping.exe (headless Wine, PLATFORM_MODE=${PLATFORM_MODE}, sync=${WINE_SYNC_MODE}, UE_PERF_THREADS=${UE_PERF_THREADS})..."
 send_webhook "start" "Bellwright Server Starting" "Launching ${SERVER_NAME} (buildid $(manifest_get_field buildid), mode=${PLATFORM_MODE}, mods=${#WORKSHOP_MOD_IDS[@]})." "info"
 WINE_ARGS=(
   "./BellwrightServer-Win64-Shipping.exe"
