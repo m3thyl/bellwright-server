@@ -22,6 +22,89 @@ case "${cmd}" in
     fi
     ;;
 
+  game-log|ue-log)
+    raw=0
+    follow=-1
+    lines=100
+    while (( $# > 0 )); do
+      case "$1" in
+        --raw)
+          raw=1
+          shift
+          ;;
+        --no-follow)
+          follow=0
+          shift
+          ;;
+        -f|--follow)
+          follow=1
+          shift
+          ;;
+        -n|--lines)
+          (( $# >= 2 )) || { echo "Usage: $0 game-log [--raw] [--no-follow] [-n <lines>]" >&2; exit 2; }
+          lines="$2"
+          [[ "${lines}" =~ ^[0-9]+$ ]] || { echo "ERROR: -n requires a non-negative integer, got '${lines}'" >&2; exit 2; }
+          shift 2
+          ;;
+        *)
+          echo "Usage: $0 game-log [--raw] [--no-follow] [-n <lines>]" >&2
+          exit 2
+          ;;
+      esac
+    done
+
+    is_running=0
+    if [[ "$(docker inspect --format '{{.State.Running}}' "${CONTAINER_NAME}" 2>/dev/null || true)" == "true" ]]; then
+      is_running=1
+    fi
+    if (( follow == -1 )); then
+      if (( is_running == 1 )) && [[ -t 1 ]]; then
+        follow=1
+      else
+        follow=0
+      fi
+    fi
+
+    # shellcheck disable=SC2016
+    log_viewer='
+      set -Eeuo pipefail
+      lines="$1"; follow="$2"; raw="$3"
+      latest="$(find /data/servers/default/Saved/Logs -maxdepth 1 -type f -name "Bellwright-*.log" -printf "%T@ %p\n" 2>/dev/null | sort -rn | head -n 1 | awk "{print \$2}")"
+      if [[ -z "${latest}" ]]; then
+        echo "ERROR: No Bellwright-*.log files found in /data/servers/default/Saved/Logs." >&2
+        exit 1
+      fi
+      tail_args=(-n "${lines}")
+      if (( follow == 1 )); then
+        tail_args+=(-f)
+      fi
+      if (( raw == 1 )); then
+        exec tail "${tail_args[@]}" "${latest}"
+      else
+        tail "${tail_args[@]}" "${latest}" | grep --line-buffered -vF "GetAdaptersAddresses failed - Invalid data." || true
+      fi
+    '
+
+    if (( is_running == 1 )); then
+      docker_flags=()
+      if [[ -t 0 && -t 1 ]]; then
+        docker_flags+=(-it)
+      fi
+      exec docker exec "${docker_flags[@]}" "${CONTAINER_NAME}" bash -c "${log_viewer}" _ "${lines}" "${follow}" "${raw}"
+    else
+      host_latest="$(find "${STACK_DIR}/server_data/servers/default/Saved/Logs" -maxdepth 1 -type f -name 'Bellwright-*.log' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | awk '{print $2}' || true)"
+      if [[ -n "${host_latest}" && -r "${host_latest}" ]]; then
+        if (( raw == 1 )); then
+          exec tail -n "${lines}" "${host_latest}"
+        else
+          tail -n "${lines}" "${host_latest}" | grep --line-buffered -vF 'GetAdaptersAddresses failed - Invalid data.' || true
+          exit 0
+        fi
+      fi
+      exec docker compose run -T --rm --no-deps --entrypoint bash bellwright -c "${log_viewer}" _ "${lines}" "0" "${raw}"
+    fi
+    ;;
+
   host-status)
     if (( $# == 0 )); then
       exec "${STACK_DIR}/scripts/bellwright-status.sh" --pretty

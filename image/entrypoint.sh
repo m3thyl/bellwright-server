@@ -10,6 +10,8 @@ umask 077
 : "${PING_PORT:=27265}"
 : "${FPS_CAP:=60}"
 : "${PLATFORM_MODE:=Steam}"
+: "${PUBLIC_IPV6:=}"
+: "${NET_REVISION:=}"
 : "${MIST_ADMIN_PORT:=27900}"
 : "${USER_DIR:=/data/servers/default}"
 : "${INSTALL_DIR:=/opt/bellwright}"
@@ -28,6 +30,7 @@ umask 077
 : "${UE_LOG_CMDS:=LogSteamSocketsAPI Off, LogNet Warning}"
 : "${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM:=1}"
 : "${UE_INI_OVERRIDES:=}"
+: "${EXTRA_SERVER_ARGS:=}"
 : "${UE_PERF_THREADS:=0}"
 : "${UE_WORKER_THREADS:=}"
 : "${GAME_SETTINGS:=}"
@@ -99,6 +102,50 @@ validate_port "GAME_PORT" "${GAME_PORT}"
 validate_port "QUERY_PORT" "${QUERY_PORT}"
 validate_port "PING_PORT" "${PING_PORT}"
 validate_port "MIST_ADMIN_PORT" "${MIST_ADMIN_PORT}"
+
+case "${PLATFORM_MODE,,}" in
+  steam|crossplay|xbox) ;;
+  *)
+    echo "[entrypoint] ERROR: PLATFORM_MODE must be Steam, Crossplay, or Xbox, got '${PLATFORM_MODE}'" >&2
+    exit 1
+    ;;
+esac
+
+EXTRA_NET_ARGS=()
+if [[ -n "${PUBLIC_IPV6}" ]]; then
+  if [[ "${PUBLIC_IPV6}" != "auto" ]] && { [[ "${PUBLIC_IPV6}" != *:* ]] || ! [[ "${PUBLIC_IPV6}" =~ ^[0-9A-Fa-f:]+$ ]]; }; then
+    echo "[entrypoint] ERROR: PUBLIC_IPV6 must be 'auto' or a literal IPv6 address, got '${PUBLIC_IPV6}'" >&2
+    exit 1
+  fi
+  if [[ "${PLATFORM_MODE,,}" == "steam" ]]; then
+    echo "[entrypoint] NOTE: PUBLIC_IPV6 is intended for Crossplay/EOS mode (Steam mode uses Valve SDR relays)." >&2
+  fi
+  EXTRA_NET_ARGS+=(-multihome=:: -PublicIPv6="${PUBLIC_IPV6}")
+fi
+if [[ -n "${NET_REVISION}" ]]; then
+  validate_uint "NET_REVISION" "${NET_REVISION}"
+  EXTRA_NET_ARGS+=(-NetRevision="${NET_REVISION}")
+fi
+
+EXTRA_CUSTOM_ARGS=()
+if [[ -n "${EXTRA_SERVER_ARGS}" ]]; then
+  if [[ "${EXTRA_SERVER_ARGS}" =~ [[:cntrl:]\"] ]]; then
+    echo "[entrypoint] ERROR: EXTRA_SERVER_ARGS must not contain double quotes or control characters." >&2
+    exit 1
+  fi
+  while IFS= read -r tok; do
+    [[ -n "${tok}" ]] || continue
+    if [[ "${tok,,}" == -serverpassword* ]]; then
+      echo "[entrypoint] ERROR: Do not pass -ServerPassword in EXTRA_SERVER_ARGS (exposes password in process list); use SERVER_PASSWORD_FILE or SERVER_PASSWORD instead." >&2
+      exit 1
+    fi
+    if [[ "${tok}" != -* ]]; then
+      echo "[entrypoint] ERROR: EXTRA_SERVER_ARGS token '${tok}' must start with '-' (e.g. -NoLog)." >&2
+      exit 1
+    fi
+    EXTRA_CUSTOM_ARGS+=("${tok}")
+  done < <(printf '%s\n' "${EXTRA_SERVER_ARGS}" | tr ' \t' '\n')
+fi
 
 if [[ -n "${STEAM_BRANCH}" ]] && ! [[ "${STEAM_BRANCH}" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "[entrypoint] ERROR: STEAM_BRANCH must match [A-Za-z0-9._-]+, got '${STEAM_BRANCH}'" >&2
@@ -392,10 +439,10 @@ print_debug_diagnostics() {
   Identity      : $(id)
   Writable      : install=$(yn_writable "${INSTALL_DIR}"), data=$(yn_writable "${USER_DIR}"), tmp=$(yn_writable "/tmp")
   Install State : exe=${exe_status}, buildid=${build_id:-none}, StateFlags=${state_flags:-none}, betakey=${beta_key:-public}, STRIP_PDB_SYMBOLS=${STRIP_PDB_SYMBOLS}
-  Config        : PLATFORM_MODE=${PLATFORM_MODE}, PULL_UPDATES=${PULL_UPDATES}, VALIDATE_ON_UPDATE=${VALIDATE_ON_UPDATE}, STEAMCMD_RETRIES=${STEAMCMD_RETRIES}, STEAM_BRANCH=${STEAM_BRANCH:-public}
+  Config        : PLATFORM_MODE=${PLATFORM_MODE}, PUBLIC_IPV6=${PUBLIC_IPV6:-none}, NET_REVISION=${NET_REVISION:-default}, PULL_UPDATES=${PULL_UPDATES}, VALIDATE_ON_UPDATE=${VALIDATE_ON_UPDATE}, STEAMCMD_RETRIES=${STEAMCMD_RETRIES}, STEAM_BRANCH=${STEAM_BRANCH:-public}
   Ports         : GAME=${GAME_PORT}/udp, QUERY=${QUERY_PORT}/udp, PING=${PING_PORT}/udp, MIST_ADMIN=127.0.0.1:${MIST_ADMIN_PORT}/tcp
   Limits/Logs   : MAX_PLAYERS=${MAX_PLAYERS}, FPS_CAP=${FPS_CAP}, WINEFSYNC=${WINEFSYNC}, MAX_HEARTBEAT_AGE_MS=${MAX_HEARTBEAT_AGE_MS}, SAVE_SNAPSHOT_RETENTION=${SAVE_SNAPSHOT_RETENTION}, LOG_RETENTION_COUNT=${LOG_RETENTION_COUNT}
-  UE Flags      : UE_PERF_THREADS=${UE_PERF_THREADS}, UE_WORKER_THREADS=${UE_WORKER_THREADS:-auto}, UE_LOG_CMDS=${UE_LOG_CMDS:-none}, SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM=${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}, UE_INI_OVERRIDES=${#EXTRA_INI_ARGS[@]} override(s), GAME_SETTINGS=${#DECLARATIVE_SETTINGS[@]} override(s), WORKSHOP_MODS=${#WORKSHOP_MOD_IDS[@]} configured
+  UE Flags      : UE_PERF_THREADS=${UE_PERF_THREADS}, UE_WORKER_THREADS=${UE_WORKER_THREADS:-auto}, UE_LOG_CMDS=${UE_LOG_CMDS:-none}, SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM=${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}, UE_INI_OVERRIDES=${#EXTRA_INI_ARGS[@]} override(s), EXTRA_SERVER_ARGS=${#EXTRA_CUSTOM_ARGS[@]} flag(s), GAME_SETTINGS=${#DECLARATIVE_SETTINGS[@]} override(s), WORKSHOP_MODS=${#WORKSHOP_MOD_IDS[@]} configured
   Secrets       : REQUIRE_SERVER_PASSWORD=${REQUIRE_SERVER_PASSWORD}, server_password=${pw_status}, steam_beta_password=${beta_pw_status}
 [entrypoint] ====================================================
 EOF
@@ -1187,6 +1234,7 @@ WINE_ARGS=(
   "Karvenia_08?listen?MaxSessionPlayers=${MAX_PLAYERS}"
   -PlatformMode="${PLATFORM_MODE}"
   "${EXTRA_PLATFORM_ARGS[@]}"
+  "${EXTRA_NET_ARGS[@]}"
   -ServerName="${SERVER_NAME}"
   -SaveFile="${SAVE_FILE}"
   -UserDir="${USERDIR_WIN}"
@@ -1200,6 +1248,7 @@ WINE_ARGS=(
   "${EXTRA_PERF_ARGS[@]}"
   "${EXTRA_LOG_ARGS[@]}"
   "${EXTRA_INI_ARGS[@]}"
+  "${EXTRA_CUSTOM_ARGS[@]}"
   -LOG="Bellwright-${TS}.log"
 )
 if is_true "${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}"; then

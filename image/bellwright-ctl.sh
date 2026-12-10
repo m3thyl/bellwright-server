@@ -38,6 +38,7 @@ Live server commands (run via: docker exec bellwright-server bellwright-ctl ...)
   rename <new_name...>          Rename the live server browser listing
   cheats [status|on|off]        Query or toggle mist.Cheats.AllowOnDedicatedServer live
   exec <command...>             Run a UE5 admin exec command
+  raw <mist_cmd> [json_args]    Send a raw Mist JSON RPC command (optional JSON object args)
   snapshot [label]              Flush live save (if running) and archive a savepoint in Backups/
   update-check [--json]         Check Steam for a newer buildid on the active branch
   update [--if-empty] [--warn <sec>]
@@ -48,8 +49,9 @@ Live server commands (run via: docker exec bellwright-server bellwright-ctl ...)
 
 Save-point & rollback commands:
   backups                       List built-in rolling saves and savepoint-*.tar.gz archives
-  restore <target> [--with-config]
+  restore [target] [--with-config]
                                 Restore a savepoint archive or rolling slot (e.g. backup0).
+                                Omit <target> on an interactive TTY for a numbered picker.
                                 Server MUST be stopped first:
                                   docker compose stop
                                   docker compose run --rm --no-deps --entrypoint bellwright-ctl bellwright restore <target>
@@ -97,7 +99,18 @@ mist_rpc() {
 
   req="$(jq -nc --arg cmd "${cmd}" --argjson args "${args_json}" 'if $args == null then {id: 1, cmd: $cmd} else {id: 1, cmd: $cmd, args: $args} end')"
   printf '%s\n' "${req}" >&3
-  IFS= read -r -t 20 -u 3 resp || { echo "ERROR: Timed out waiting for Mist admin response to '${cmd}'" >&2; exit 1; }
+  resp=""
+  local deadline=$(( SECONDS + 20 )) rem line
+  while (( SECONDS < deadline )); do
+    rem=$(( deadline - SECONDS ))
+    (( rem >= 1 )) || rem=1
+    IFS= read -r -t "${rem}" -u 3 line || break
+    if printf '%s' "${line}" | jq -e '.id == 1' >/dev/null 2>&1; then
+      resp="${line}"
+      break
+    fi
+  done
+  [[ -n "${resp}" ]] || { echo "ERROR: Timed out waiting for Mist admin response to '${cmd}'" >&2; exit 1; }
 
   if ! printf '%s' "${resp}" | jq -e '.ok == true' >/dev/null 2>&1; then
     echo "ERROR: Mist command '${cmd}' failed: ${resp}" >&2
@@ -556,6 +569,19 @@ case "${cmd}" in
     mist_rpc "exec" "$(jq -nc --arg c "${ue_cmd}" '{command: $c}')" | jq '.result'
     ;;
 
+  raw)
+    (( $# >= 1 && $# <= 2 )) || { echo "Usage: bellwright-ctl raw <mist_cmd> [json_args]" >&2; exit 2; }
+    raw_cmd="$1"
+    raw_args="${2:-null}"
+    if [[ "${raw_args}" != "null" ]]; then
+      if ! raw_args="$(printf '%s' "${raw_args}" | jq -c 'if type == "object" then . else error("not_object") end' 2>/dev/null)"; then
+        echo "ERROR: json_args must be a valid JSON object (e.g. '{\"key\":\"value\"}') or omitted." >&2
+        exit 2
+      fi
+    fi
+    mist_rpc "${raw_cmd}" "${raw_args}" | jq '.result'
+    ;;
+
   snapshot)
     label="${1:-manual}"
     if server_is_running; then
@@ -776,17 +802,84 @@ case "${cmd}" in
     ;;
 
   restore)
-    (( $# >= 1 )) || { echo "Usage: bellwright-ctl restore <savepoint.tar.gz | backup0> [--with-config]" >&2; exit 2; }
-    target="$1"; shift
+    target=""
     with_config=0
-    if [[ "${1:-}" == "--with-config" ]]; then
-      with_config=1
-    fi
+    while (( $# > 0 )); do
+      case "$1" in
+        --with-config)
+          with_config=1
+          shift
+          ;;
+        -*)
+          echo "Usage: bellwright-ctl restore [savepoint.tar.gz | backup0] [--with-config]" >&2
+          exit 2
+          ;;
+        *)
+          if [[ -z "${target}" ]]; then
+            target="$1"
+            shift
+          else
+            echo "Usage: bellwright-ctl restore [savepoint.tar.gz | backup0] [--with-config]" >&2
+            exit 2
+          fi
+          ;;
+      esac
+    done
 
     if server_is_running; then
       echo "ERROR: Bellwright server is currently running. Stop it first ('docker compose stop') so its shutdown save does not overwrite the restored world, then run:" >&2
-      echo "  docker compose run --rm --no-deps --entrypoint bellwright-ctl bellwright restore ${target}" >&2
+      echo "  docker compose run --rm --no-deps --entrypoint bellwright-ctl bellwright restore ${target:-<target>}" >&2
       exit 1
+    fi
+
+    if [[ -z "${target}" ]]; then
+      if [[ ! -t 0 || ! -t 1 ]]; then
+        echo "Usage: bellwright-ctl restore <savepoint.tar.gz | backup0> [--with-config]" >&2
+        exit 2
+      fi
+      candidates=()
+      if [[ -d "${BACKUP_DIR}" ]]; then
+        while IFS= read -r snap_path; do
+          [[ -n "${snap_path}" ]] && candidates+=("${snap_path}")
+        done < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name '*.tar.gz' -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{print $2}')
+      fi
+      if [[ -d "${SAVE_DIR}" ]]; then
+        while IFS= read -r slot_path; do
+          [[ -n "${slot_path}" ]] && candidates+=("$(basename "${slot_path}")")
+        done < <(find "${SAVE_DIR}" -maxdepth 1 -type f -name "${SAVE_FILE}_auto.sav_backup*" 2>/dev/null | LC_ALL=C sort)
+      fi
+      if (( ${#candidates[@]} == 0 )); then
+        echo "ERROR: No savepoint archives or rolling backup slots found." >&2
+        exit 1
+      fi
+      echo "Available restore points:"
+      for i in "${!candidates[@]}"; do
+        cand="${candidates[$i]}"
+        if [[ -f "${cand}" ]]; then
+          cand_size="$(du -h "${cand}" | awk '{print $1}')"
+          printf '  [%d] %s  (%s)\n' "$(( i + 1 ))" "$(basename "${cand}")" "${cand_size}"
+        else
+          cand_size="$(du -h "${SAVE_DIR}/${cand}" | awk '{print $1}')"
+          printf '  [%d] %s  (%s, rolling slot)\n' "$(( i + 1 ))" "${cand}" "${cand_size}"
+        fi
+      done
+      printf 'Select restore point [1-%d] (or q to cancel): ' "${#candidates[@]}"
+      IFS= read -r choice || exit 0
+      if [[ -z "${choice}" || "${choice,,}" == "q" ]]; then
+        echo "[bellwright-ctl] Restore cancelled."
+        exit 0
+      fi
+      if ! [[ "${choice}" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#candidates[@]} )); then
+        echo "ERROR: Invalid selection '${choice}'." >&2
+        exit 2
+      fi
+      target="${candidates[$(( choice - 1 ))]}"
+      printf "Restore '%s'? Current saves will be backed up to pre-restore first [y/N]: " "$(basename "${target}")"
+      IFS= read -r confirm || exit 0
+      if [[ ! "${confirm}" =~ ^[Yy]$ ]]; then
+        echo "[bellwright-ctl] Restore cancelled."
+        exit 0
+      fi
     fi
 
     # Safety snapshot of current saves before modifying anything

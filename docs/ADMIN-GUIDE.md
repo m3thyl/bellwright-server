@@ -16,7 +16,7 @@ Bellwright does **not** implement an in-game admin password or network-exposed R
 
 ## 2. `bellwright-ctl` Command Reference
 
-Run live commands with `docker exec bellwright-server bellwright-ctl <command>` or `./scripts/ctl.sh <command>` (which also adds `./scripts/ctl.sh logs`, `./scripts/ctl.sh host-status`, and offline `./scripts/ctl.sh restore <target>`):
+Run live commands with `docker exec bellwright-server bellwright-ctl <command>` or `./scripts/ctl.sh <command>` (which also adds `./scripts/ctl.sh logs`, `./scripts/ctl.sh game-log`, `./scripts/ctl.sh host-status`, and offline `./scripts/ctl.sh restore [target]`):
 
 | Command | Purpose | Live / Offline |
 | --- | --- | --- |
@@ -28,11 +28,12 @@ Run live commands with `docker exec bellwright-server bellwright-ctl <command>` 
 | `save` | Triggers an immediate live `saveworld` flush to `Saved/SaveGames/<SAVE_FILE>_auto.sav`. | Live |
 | `snapshot [label]` | Flushes a live save (if running) and writes a gzip-verified archive `savepoint-<UTC_TS>-<label>.tar.gz` (`0600`) under `/data/servers/default/Backups/`. | Live or Offline |
 | `backups` | Lists built-in UE5 rolling saves (`World_auto.sav*`) and `savepoint-*.tar.gz` archives. | Live or Offline |
-| `restore <target> [--with-config]` | Restores a `savepoint-*.tar.gz` archive or rolling slot (`backup0`). Refuses to run while the server is online; creates a `pre-restore` safety snapshot first. | **Offline only** |
+| `restore [target] [--with-config]` | Restores a `savepoint-*.tar.gz` archive or rolling slot (`backup0`); omit `<target>` on a TTY for a numbered interactive picker. Refuses to run while online; creates a `pre-restore` safety snapshot first. | **Offline only** |
 | `settings [--json]` | Lists all 23 live gameplay settings with current values, defaults, and allowed options/ranges (`--json` outputs raw JSON). | Live |
 | `set <k=v> [<k=v> ...]` | Updates one or more gameplay settings live and triggers a world save immediately. | Live |
 | `cheats [status\|on\|off]` | Queries or toggles `mist.Cheats.AllowOnDedicatedServer` live in memory (for brief admin adjustments). | Live |
 | `exec <ue5_command...>` | Executes a UE5 console variable or command on the dedicated server and returns `{handled, output}`. | Live |
+| `raw <mist_cmd> [json_args]` | Sends a raw Mist JSON RPC command (with optional JSON object args) over `127.0.0.1:27900` for forward compatibility with new RPC verbs. | Live |
 | `update-check [--json]` | Compares installed `buildid` against Steam (`api.steamcmd.net` with direct `steamcmd` fallback) on the active branch. | Live or Offline |
 | `update [--if-empty] [--warn <sec>]` | Checks Steam for a newer server build **or** Workshop mod update; if available, triggers a graceful `countdown` / `shutdown` (skipping when players are online if `--if-empty` is set) so Docker auto-restarts and updates (`PULL_UPDATES=1`). | Live |
 | `mods [list\|check] [--json]` | Lists installed Workshop & Local mods in `modloadorder.json` priority order, or queries Steam Workshop (`GetPublishedFileDetails/v1/`, App ID `1812450`) for mod updates. | Live or Offline |
@@ -234,6 +235,8 @@ UE_INI_OVERRIDES=Engine:[SystemSettings]:mist.DisableDeathItemDrop=1;Engine:[Sys
 ## 6. Updates, Steam Preview Branches, Tuning & Monitoring
 
 - **Applying `.env` Changes:** Docker Compose does **not** re-read `.env` on `docker compose restart`. Always run `docker compose up -d` after editing `.env`.
+- **Crossplay IPv6, Protocol Skew & Extra Flags:** In `PLATFORM_MODE=Crossplay` (Steam + Windows Xbox PC App / GDK), set `PUBLIC_IPV6=auto` or a literal IPv6 address (e.g. `2001:db8::10`) to pass `-multihome=:: -PublicIPv6=...` behind IPv4 CGNAT. Use `NET_REVISION=<n>` to override `-NetRevision` during temporary client/server build skew, or `EXTRA_SERVER_ARGS` for additional space-separated UE5 flags starting with `-`.
+- **Inspecting Full UE5 Logs (`./scripts/ctl.sh game-log`):** Tails the newest on-disk `Saved/Logs/Bellwright-*.log` (filtering Wine `GetAdaptersAddresses` noise by default; pass `--raw`, `--no-follow`, or `-n <lines>` as needed).
 - **Player-Aware Updates:**
   ```bash
   # Check Steam for a newer buildid on your active branch (no restart)

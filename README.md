@@ -111,7 +111,7 @@ services:
 | Mode (`PLATFORM_MODE`) | Relay / Discovery | Inbound Router Port Forwarding | Notes |
 | --- | --- | --- | --- |
 | **`Steam`** *(default)* | Official Valve Steam Datagram Relay (`-SteamServer=1`) | **Not required** (outbound UDP/TCP only) | Recommended for Steam PC players; hides your home IP behind Valve SDR relays. |
-| **`Crossplay`** | Epic Online Services (EOS) | **Required:** `7850/udp`, `27165/udp`, `27265/udp` | Required when mixing Steam and non-Steam/EOS clients. Always keep `REQUIRE_SERVER_PASSWORD=1`. |
+| **`Crossplay`** | Epic Online Services (EOS) | **Required:** `7850/udp`, `27165/udp`, `27265/udp` (or IPv6 via `PUBLIC_IPV6`) | Required when mixing Steam and **Windows Xbox PC App / Microsoft Store (GDK)** clients (`PLATFORM_MODE=Xbox` restricts to Xbox/GDK only). Always keep `REQUIRE_SERVER_PASSWORD=1`. |
 
 - Set `BELLWRIGHT_BIND_IP=192.0.2.10` in `.env` to bind UDP ports to a single host interface; leave empty to bind all interfaces.
 - `MIST_ADMIN_PORT` (`27900/tcp`) is strictly loopback-only (`127.0.0.1`) inside the container and must **never** be published.
@@ -125,7 +125,9 @@ Apply `.env` changes with `docker compose up -d` (not `docker compose restart`).
 | `SERVER_NAME` | `Bellwright Dedicated Server` | Server name shown in the in-game browser. |
 | `SAVE_FILE` | `World` | World save slot prefix (`<SAVE_FILE>_auto.sav`). |
 | `MAX_PLAYERS` | `8` | Maximum concurrent players (`MaxSessionPlayers`). |
-| `PLATFORM_MODE` | `Steam` | `Steam` (Valve SDR) or `Crossplay` (EOS). |
+| `PLATFORM_MODE` | `Steam` | `Steam` (Valve SDR), `Crossplay` (Steam + Windows Xbox PC App / GDK via EOS), or `Xbox` (GDK only). |
+| `PUBLIC_IPV6` | *(empty)* | Crossplay only: `auto` or literal IPv6 (e.g. `2001:db8::10`) to pass `-multihome=:: -PublicIPv6=...` (useful behind IPv4 CGNAT). |
+| `NET_REVISION` | *(empty)* | Optional integer `-NetRevision=<n>` override for temporary client/server build skew. |
 | `GAME_PORT` / `QUERY_PORT` / `PING_PORT` | `7850` / `27165` / `27265` | UDP server ports. |
 | `BELLWRIGHT_BIND_IP` | *(empty)* | Optional host IPv4 to bind published UDP ports. |
 | `FPS_CAP` | `60` | Server tick-rate ceiling (`-ServerFpsCap`). |
@@ -141,6 +143,7 @@ Apply `.env` changes with `docker compose up -d` (not `docker compose restart`).
 | `WORKSHOP_MODS` | *(empty)* | Comma/semicolon list of Steam Workshop IDs (App ID `1812450`), highest priority first. |
 | `GAME_SETTINGS` | *(empty)* | Semicolon/comma list of `key=value` gameplay overrides (e.g. `raid_frequency=Low;food_spoilage_speed=0.5`). Individual `BELLWRIGHT_SETTING_<key>` env vars are also supported. |
 | `UE_INI_OVERRIDES` | *(empty)* | Semicolon-separated UE5 `-ini:Config:[Section]:Key=Value` overrides. |
+| `EXTRA_SERVER_ARGS` | *(empty)* | Optional space-separated extra UE5 CLI flags (tokens must start with `-`; `-ServerPassword` is rejected). |
 | `UE_PERF_THREADS` | `0` | Set `1` to enable `-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS`. |
 | `UE_WORKER_THREADS` | *(empty)* | Optional explicit `-NumberOfWorkerThreadsServer=<1..128>`. |
 | `UE_LOG_CMDS` | `LogSteamSocketsAPI Off, LogNet Warning` | UE5 `-LogCmds` / `[Core.Log]` filter to suppress verbose socket log spam. |
@@ -181,9 +184,10 @@ Run commands via `docker exec bellwright-server bellwright-ctl <cmd>` or the hos
 | `broadcast <msg>` / `rename <name>` | Send an in-game announcement or rename the server live. |
 | `countdown <sec> [reason]` / `cancel-countdown` | Warn players, save world, and exit cleanly (auto-restarts & updates). |
 | `settings [--json]` / `set <k=v> ...` | Inspect or update all 23 gameplay settings live without restarting. |
-| `cheats [status\|on\|off]` / `exec <cmd>` | Toggle temporary admin cheats or run UE5 server console commands. |
+| `cheats [status\|on\|off]` / `exec <cmd>` / `raw <rpc> [json]` | Toggle temporary admin cheats, run UE5 console commands, or call any raw Mist JSON RPC verb. |
 | `update-check` / `update [--if-empty]` | Check Steam + Workshop for updates and restart cleanly when empty (or after `--warn <sec>`). |
-| `backups` / `restore <target>` | List rolling saves & savepoints, or restore offline (`docker compose stop` first). |
+| `backups` / `restore [target]` | List rolling saves & savepoints, or restore offline (`docker compose stop` first; omit `<target>` on a TTY for an interactive picker). |
+| `logs` / `game-log` *(via `./scripts/ctl.sh`)* | Tail Docker stdout (`logs`) or the newest on-disk UE5 `Bellwright-*.log` (`game-log [--raw] [--no-follow] [-n N]`). |
 
 ### Quick Savepoint Rollback
 

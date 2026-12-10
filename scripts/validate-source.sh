@@ -174,6 +174,9 @@ for snippet in (
     "MAX_HEARTBEAT_AGE_MS",
     "DEBUG",
     "prune_crash_dirs",
+    "PUBLIC_IPV6",
+    "NET_REVISION",
+    "EXTRA_SERVER_ARGS",
 ):
     if snippet not in entry_text:
         errors.append(f"image/entrypoint.sh: missing required operational guard/feature {snippet!r}")
@@ -189,6 +192,7 @@ for snippet in (
     "api.steamcmd.net",
     "GetPublishedFileDetails",
     "mods)",
+    "raw)",
 ):
     if snippet not in ctl_text:
         errors.append(f"image/bellwright-ctl.sh: missing required admin/hygiene feature {snippet!r}")
