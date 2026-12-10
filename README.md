@@ -158,7 +158,7 @@ List numeric Bellwright Workshop IDs (App ID `1812450`) in priority order (first
 
 ```bash
 # In .env (then run: docker compose up -d)
-WORKSHOP_MODS=3753177525,3849592257
+WORKSHOP_MODS=3753177525,3843930802
 ```
 
 On startup, `entrypoint.sh` downloads/updates each item anonymously via SteamCMD, parses UTF-8 or UTF-16LE `modinfo.json`, swaps folders atomically via `Mods.staging`, writes `Saved/Config/modloadorder.json`, and **preserves** manually copied local Modkit folders (`steamId: 0`). Check installed mods or Workshop updates anytime:
@@ -167,6 +167,8 @@ On startup, `entrypoint.sh` downloads/updates each item anonymously via SteamCMD
 ./scripts/ctl.sh mods list
 ./scripts/ctl.sh mods check
 ```
+
+UE5 automatically skips mods built for an older `gameVersion` (`gameVer` in `mods list`), prompts joining clients when their load order differs from `Saved/Config/modloadorder.json`, and applies missing/extra mod checks per each mod's `modinfo.json` `"enforceSameMods"` policy (`WarningOnly` vs `Enforce`).
 
 ## Administration (`bellwright-ctl`) & Save Rollback
 

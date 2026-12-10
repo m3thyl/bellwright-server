@@ -264,7 +264,7 @@ The server loads UE5 Modkit `.pak` / `.utoc` mods from `-ModsDir=Z:\data\servers
 Set `WORKSHOP_MODS` in `.env` to a comma- or semicolon-separated list of numeric Bellwright Steam Workshop item IDs (App ID `1812450`), ordered **highest-to-lowest priority**:
 
 ```bash
-WORKSHOP_MODS=3753177525,3849592257
+WORKSHOP_MODS=3753177525,3843930802
 ```
 
 Apply with `docker compose up -d`. On boot, [image/entrypoint.sh](../image/entrypoint.sh):
@@ -292,3 +292,5 @@ docker compose restart
 ```
 
 - **Compatibility Note:** Only UE5 Modkit `.pak` / `.utoc` mods belong on the dedicated server; client-only DLL injectors (such as UE4SS overlays) belong on the player client. Players should subscribe to the same Steam Workshop mods to match server assets.
+- **`gameVersion` Filtering:** UE5 `LogModLoader` automatically disables mods whose `modinfo.json` `gameVersion` is older than the server's `CurrentGameVersion` (`Mod ... is outdated - treating as disabled`); `./scripts/ctl.sh mods list` displays `gameVer=<N>` so outdated Workshop items are easy to spot.
+- **Client Load-Order & Mismatch Handshake:** Joining clients whose active mod load order differs from `Saved/Config/modloadorder.json` are prompted in-game with the server's exact `WORKSHOP_MODS` priority order. Missing or extra client mods follow each mod's `modinfo.json` `"enforceSameMods"` policy (`WarningOnly` displays a dismissible warning dialog while allowing login; `Enforce` rejects mismatched joins).
