@@ -140,6 +140,9 @@ Apply `.env` changes with `docker compose up -d` (not `docker compose restart`).
 | `STEAM_BRANCH` | *(empty)* | Optional Steam beta/preview branch (e.g. `preview`); empty returns to `public`. |
 | `STEAM_BETA_PASSWORD_FILE` | `/run/secrets/steam_beta_password` | Optional `0600` secret file for password-protected Steam beta branches. |
 | `STRIP_PDB_SYMBOLS` | `0` | Set `1` to delete `~2.2 GiB` of `.pdb` debug symbols after updates. |
+| `SETUP_ONLY` | `0` | Set `1` to install/update files, stage Workshop mods, init Wine prefix, and exit `0` without starting UE5. |
+| `AUTO_UPDATE_INTERVAL_MINUTES` | `0` | Optional in-container auto-update check interval (`0` = off, or `>= 5` minutes; controlled by `AUTO_UPDATE_IF_EMPTY=1` & `AUTO_UPDATE_WARN_SECONDS=300`). |
+| `WEBHOOK_URL_FILE` / `WEBHOOK_URL` | `/run/secrets/webhook_url` | Optional Discord, Slack, or generic JSON lifecycle webhook (`WEBHOOK_EVENTS=start,ready,update,stop,crash`, strictly redacted). |
 | `WORKSHOP_MODS` | *(empty)* | Comma/semicolon list of Steam Workshop IDs (App ID `1812450`), highest priority first. |
 | `GAME_SETTINGS` | *(empty)* | Semicolon/comma list of `key=value` gameplay overrides (e.g. `raid_frequency=Low;food_spoilage_speed=0.5`). Individual `BELLWRIGHT_SETTING_<key>` env vars are also supported. |
 | `UE_INI_OVERRIDES` | *(empty)* | Semicolon-separated UE5 `-ini:Config:[Section]:Key=Value` overrides. |
@@ -185,7 +188,8 @@ Run commands via `docker exec bellwright-server bellwright-ctl <cmd>` or the hos
 | `countdown <sec> [reason]` / `cancel-countdown` | Warn players, save world, and exit cleanly (auto-restarts & updates). |
 | `settings [--json]` / `set <k=v> ...` | Inspect or update all 23 gameplay settings live without restarting. |
 | `cheats [status\|on\|off]` / `exec <cmd>` / `raw <rpc> [json]` | Toggle temporary admin cheats, run UE5 console commands, or call any raw Mist JSON RPC verb. |
-| `update-check` / `update [--if-empty]` | Check Steam + Workshop for updates and restart cleanly when empty (or after `--warn <sec>`). |
+| `update-check` / `update [--if-empty]` / `reboot [--if-empty]` | Check Steam + Workshop for updates or trigger a player-safe maintenance restart (immediately when empty or after `--warn <sec>`). |
+| `metrics` / `./scripts/bellwright-status.sh --prometheus` | Emit Prometheus/OpenMetrics server gauges (`bellwright_world_ready`, `players_online`, `tick_duration_ms`, `memory_megabytes`). |
 | `backups` / `restore [target]` | List rolling saves & savepoints, or restore offline (`docker compose stop` first; omit `<target>` on a TTY for an interactive picker). |
 | `logs` / `game-log` *(via `./scripts/ctl.sh`)* | Tail Docker stdout (`logs`) or the newest on-disk UE5 `Bellwright-*.log` (`game-log [--raw] [--no-follow] [-n N]`). |
 

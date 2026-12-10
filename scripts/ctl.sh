@@ -125,7 +125,7 @@ case "${cmd}" in
     exec docker compose run "${run_flags[@]}" bellwright restore "$@"
     ;;
 
-  backups|update-check|mods)
+  backups|update-check|mods|metrics)
     if [[ "$(docker inspect --format '{{.State.Running}}' "${CONTAINER_NAME}" 2>/dev/null || true)" == "true" ]]; then
       docker_flags=()
       if [[ -t 0 && -t 1 ]]; then

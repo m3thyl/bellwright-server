@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly Player-Safe Auto-Update Timer for Bellwright Dedicated Server
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=180
+Persistent=true
+
+[Install]
+WantedBy=timers.target

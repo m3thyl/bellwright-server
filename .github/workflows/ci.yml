@@ -107,7 +107,8 @@ jobs:
             exit 1
           fi
 
-          # 5. Validate PUBLIC_IPV6, NET_REVISION, PLATFORM_MODE, and EXTRA_SERVER_ARGS guards
+          # 5. Validate PUBLIC_IPV6, NET_REVISION, PLATFORM_MODE, EXTRA_SERVER_ARGS, AUTO_UPDATE, and WEBHOOK_URL redaction
+          wh_secret="CiWebhookSecretToken987654"
           flag_out="$(docker run --rm \
             --read-only \
             --cap-drop ALL \
@@ -118,15 +119,25 @@ jobs:
             -e PUBLIC_IPV6=2001:db8::10 \
             -e NET_REVISION=1313102861 \
             -e EXTRA_SERVER_ARGS="-NoLog" \
+            -e AUTO_UPDATE_INTERVAL_MINUTES=60 \
+            -e SETUP_ONLY=1 \
+            -e WEBHOOK_URL="https://discord.com/api/webhooks/12345/${wh_secret}" \
             -e DEBUG=exit \
             ghcr.io/m3thyl/bellwright-server:ci 2>&1)"
-          grep -q "PLATFORM_MODE=Xbox, PUBLIC_IPV6=2001:db8::10, NET_REVISION=1313102861" <<< "${flag_out}"
+          grep -q "PLATFORM_MODE=Xbox, PUBLIC_IPV6=2001:db8::10, NET_REVISION=1313102861, SETUP_ONLY=1, AUTO_UPDATE=60m" <<< "${flag_out}"
           grep -q "EXTRA_SERVER_ARGS=1 flag(s)" <<< "${flag_out}"
+          grep -q "webhook=present via env (redacted)" <<< "${flag_out}"
+          if grep -Fq "${wh_secret}" <<< "${flag_out}"; then
+            echo "ERROR: WEBHOOK_URL leaked in DEBUG=exit output!" >&2
+            exit 1
+          fi
 
           for bad_case in \
             "PLATFORM_MODE=Invalid" \
             "PUBLIC_IPV6=not-an-ipv6" \
-            "EXTRA_SERVER_ARGS=-ServerPassword=leak"; do
+            "EXTRA_SERVER_ARGS=-ServerPassword=leak" \
+            "AUTO_UPDATE_INTERVAL_MINUTES=2" \
+            "WEBHOOK_URL=ftp://invalid.example/hook"; do
             k="${bad_case%%=*}"
             v="${bad_case#*=}"
             bad_rc=0
@@ -144,9 +155,9 @@ jobs:
               exit 1
             fi
           done
-          echo "PASS: PLATFORM_MODE, PUBLIC_IPV6, NET_REVISION, and EXTRA_SERVER_ARGS validation verified."
+          echo "PASS: Flag validation and WEBHOOK_URL redaction verified."
 
-          # 6. Mist admin socket async-event frame skipping & raw RPC smoke test
+          # 6. Mist admin socket async-event frame skipping, raw RPC & Prometheus metrics smoke test
           mock_secret="0123456789abcdef0123456789abcdef"
           python3 - "${mock_secret}" <<'PY' &
           import json, socket, sys
@@ -156,7 +167,7 @@ jobs:
           srv.bind(("127.0.0.1", 27999))
           srv.listen(4)
           srv.settimeout(15)
-          for _ in range(2):
+          for _ in range(3):
               conn, _ = srv.accept()
               f = conn.makefile("rwb", buffering=0)
               auth = json.loads(f.readline().decode())
@@ -167,7 +178,7 @@ jobs:
               # Emit unsolicited async events before the matching id=1 reply
               f.write(b'{"event":"player_joined","players":1}\n')
               f.write(b'{"event":"autosave"}\n')
-              f.write(b'{"id":1,"ok":true,"result":{"world_ready":true,"heartbeat_age_ms":5,"players":0}}\n')
+              f.write(b'{"id":1,"ok":true,"result":{"world_ready":true,"heartbeat_age_ms":5,"players":0,"max_players":8,"avg_tick_ms":16.4,"memory_mb":2100,"uptime_s":120,"game_version":6}}\n')
               conn.close()
           srv.close()
           PY
@@ -189,9 +200,13 @@ jobs:
               /usr/local/bin/healthcheck.sh
               raw_out="$(/usr/local/bin/bellwright-ctl raw status)"
               printf "%s" "${raw_out}" | jq -e ".world_ready == true and .heartbeat_age_ms == 5" >/dev/null
+              prom_out="$(/usr/local/bin/bellwright-ctl metrics)"
+              grep -q "^bellwright_up 1$" <<< "${prom_out}"
+              grep -q "^bellwright_world_ready 1$" <<< "${prom_out}"
+              grep -q "^bellwright_tick_duration_ms 16.4$" <<< "${prom_out}"
             '
           wait "${mock_pid}"
-          echo "PASS: Mist async-event frame skipping (healthcheck.sh + bellwright-ctl raw) verified."
+          echo "PASS: Mist async-event frame skipping, raw RPC, and Prometheus metrics verified."
 
       - name: Run Trivy image vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

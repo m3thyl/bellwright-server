@@ -36,6 +36,8 @@ Run live commands with `docker exec bellwright-server bellwright-ctl <command>` 
 | `raw <mist_cmd> [json_args]` | Sends a raw Mist JSON RPC command (with optional JSON object args) over `127.0.0.1:27900` for forward compatibility with new RPC verbs. | Live |
 | `update-check [--json]` | Compares installed `buildid` against Steam (`api.steamcmd.net` with direct `steamcmd` fallback) on the active branch. | Live or Offline |
 | `update [--if-empty] [--warn <sec>]` | Checks Steam for a newer server build **or** Workshop mod update; if available, triggers a graceful `countdown` / `shutdown` (skipping when players are online if `--if-empty` is set) so Docker auto-restarts and updates (`PULL_UPDATES=1`). | Live |
+| `reboot [--if-empty] [--warn <sec>]` | Triggers a player-safe scheduled maintenance restart (graceful `shutdown` when empty, or `countdown` + `shutdown` after `--warn <sec>`). | Live |
+| `metrics` | Emits Prometheus/OpenMetrics gauges (`bellwright_up`, `world_ready`, `players_online`, `tick_duration_ms`, `memory_megabytes`, `heartbeat_age_ms`, `build_info`). | Live or Offline |
 | `mods [list\|check] [--json]` | Lists installed Workshop & Local mods in `modloadorder.json` priority order, or queries Steam Workshop (`GetPublishedFileDetails/v1/`, App ID `1812450`) for mod updates. | Live or Offline |
 
 ### Common Day-to-Day Examples
@@ -247,10 +249,13 @@ UE_INI_OVERRIDES=Engine:[SystemSettings]:mist.DisableDeathItemDrop=1;Engine:[Sys
   ```
 - **Steam Preview / Beta Branches (`STEAM_BRANCH`):** Set `STEAM_BRANCH=preview` in `.env` and run `docker compose up -d`; clear `STEAM_BRANCH=` and run `docker compose up -d` to return to `-beta public`.
 - **`.pdb` Symbol Pruning (`STRIP_PDB_SYMBOLS=1`):** Reclaims `~2.2 GiB` of Visual Studio debug symbol files after SteamCMD updates on storage-constrained hosts.
-- **Host-Side JSON Telemetry (`scripts/bellwright-status.sh`):** Emits single-line or pretty JSON combining Docker health, Steam `buildid`/`branch`, and live Mist telemetry for monitoring tools:
+- **Host-Side JSON & Prometheus Telemetry (`scripts/bellwright-status.sh`):** Emits single-line JSON, pretty JSON (`--pretty`), or Prometheus text exposition format (`--prometheus`) for monitoring tools and `node_exporter` textfile collectors:
   ```bash
   ./scripts/bellwright-status.sh --pretty
+  ./scripts/bellwright-status.sh --prometheus
   ```
+- **In-Container Auto-Updates & Lifecycle Webhooks:** For NAS/GUI hosts without `systemd`, set `AUTO_UPDATE_INTERVAL_MINUTES=60` (with `AUTO_UPDATE_IF_EMPTY=1`) in `.env` — or install [contrib/systemd/bellwright-auto-update.timer](../contrib/systemd/bellwright-auto-update.timer) on `systemd` hosts. Set `WEBHOOK_URL_FILE=/run/secrets/webhook_url` (or `WEBHOOK_URL`) for Discord, Slack, or generic JSON lifecycle notifications (`start`, `ready`, `update`, `stop`, `crash`).
+- **Pre-Provisioning (`SETUP_ONLY=1`):** Run `docker compose run --rm -e SETUP_ONLY=1 bellwright` to download App ID `4664430`, stage `WORKSHOP_MODS`, and initialize `/data/.wine` before starting the server.
 - **Zero-Secret Diagnostics (`DEBUG=exit`):**
   ```bash
   docker compose run --rm --no-deps -e DEBUG=exit bellwright

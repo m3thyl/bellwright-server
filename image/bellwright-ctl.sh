@@ -8,6 +8,7 @@ umask 077
 PORT="${MIST_ADMIN_PORT:-27900}"
 SECRET_FILE="/tmp/mist_admin_secret"
 LOCK_FILE="/tmp/mist_admin.lock"
+WEBHOOK_URL_RUNTIME_FILE="/tmp/bellwright_webhook_url"
 USER_DIR="${USER_DIR:-/data/servers/default}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/bellwright}"
 STEAM_APP_ID="${STEAM_APP_ID:-4664430}"
@@ -44,6 +45,9 @@ Live server commands (run via: docker exec bellwright-server bellwright-ctl ...)
   update [--if-empty] [--warn <sec>]
                                 If a newer Steam build or Workshop mod update exists,
                                 trigger graceful countdown & auto-update
+  reboot [--if-empty] [--warn <sec>]
+                                Player-aware graceful maintenance restart (flushes save & exits 0)
+  metrics                       Emit Prometheus/OpenMetrics server gauges (works online or offline)
   mods [list|check] [--json]    List installed Workshop/Local mods & load order, or check
                                 Steam Workshop (App ID 1812450) for mod updates
 
@@ -123,6 +127,62 @@ manifest_get_field() {
   local field="$1"
   [[ -f "${MANIFEST_PATH}" ]] || return 0
   awk -v k="\"${field}\"" '$1 == k { gsub(/^"|"$/, "", $2); print $2; exit }' "${MANIFEST_PATH}" 2>/dev/null || true
+}
+
+ctl_send_webhook() {
+  local event="$1"
+  local title="$2"
+  local msg="$3"
+  local level="${4:-info}"
+  [[ -r "${WEBHOOK_URL_RUNTIME_FILE}" ]] || return 0
+  local url events
+  url="$(tr -d '\r\n' < "${WEBHOOK_URL_RUNTIME_FILE}")"
+  [[ -n "${url}" ]] || return 0
+  events="${WEBHOOK_EVENTS:-start,ready,update,stop,crash}"
+  [[ "${events,,}" != "none" ]] || return 0
+  if [[ "${events,,}" != "all" ]]; then
+    local matched=0 ev_tok
+    while IFS= read -r ev_tok; do
+      ev_tok="${ev_tok#"${ev_tok%%[![:space:]]*}"}"
+      ev_tok="${ev_tok%"${ev_tok##*[![:space:]]}"}"
+      if [[ "${ev_tok,,}" == "${event,,}" ]]; then
+        matched=1
+        break
+      fi
+    done < <(printf '%s\n' "${events}" | tr ',;' '\n')
+    (( matched == 1 )) || return 0
+  fi
+
+  local color=3447003
+  case "${level}" in
+    success) color=3066993 ;;
+    warn)    color=15105570 ;;
+    error)   color=15158332 ;;
+  esac
+
+  local srv_name="${SERVER_NAME:-Bellwright Dedicated Server}"
+  local iso_ts payload
+  iso_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  case "${url}" in
+    *discord.com/api/webhooks/*|*discordapp.com/api/webhooks/*)
+      payload="$(jq -nc --arg t "${title}" --arg d "${msg}" --arg s "${srv_name}" --arg ts "${iso_ts}" --argjson c "${color}" \
+        '{embeds: [{title: $t, description: $d, color: $c, footer: {text: $s}, timestamp: $ts}]}')"
+      ;;
+    *hooks.slack.com/*)
+      payload="$(jq -nc --arg txt "*[${srv_name}] ${title}*"$'\n'"${msg}" '{text: $txt}')"
+      ;;
+    *)
+      payload="$(jq -nc --arg ev "${event}" --arg lvl "${level}" --arg s "${srv_name}" --arg t "${title}" --arg d "${msg}" --arg ts "${iso_ts}" \
+        '{event: $ev, level: $lvl, server_name: $s, title: $t, message: $d, timestamp: $ts}')"
+      ;;
+  esac
+
+  curl -fsSL --connect-timeout 5 --max-time 10 \
+    -H 'Content-Type: application/json' \
+    -X POST \
+    -d "${payload}" \
+    "${url}" >/dev/null 2>&1 \
+    || echo "[bellwright-ctl] WARNING: Failed to deliver '${event}' webhook notification (endpoint redacted)." >&2
 }
 
 resolve_active_branch() {
@@ -702,6 +762,7 @@ case "${cmd}" in
     fi
 
     if (( players == 0 )); then
+      ctl_send_webhook "update" "Bellwright Update Triggered" "Applying update on branch '${branch}' (${update_summary}; 0 players online)." "warn"
       echo "[bellwright-ctl] Update available on branch '${branch}' (${update_summary}); 0 players online — triggering graceful Mist shutdown for auto-update..."
       mist_rpc "shutdown" null | jq '.result'
       exit 0
@@ -712,6 +773,7 @@ case "${cmd}" in
     fi
 
     reason="Updating Bellwright server (${update_summary})"
+    ctl_send_webhook "update" "Bellwright Update Triggered" "Broadcasting ${warn_sec}s countdown on branch '${branch}' (${update_summary}; ${players} player(s) online)." "warn"
     echo "[bellwright-ctl] Update available on branch '${branch}' (${update_summary}); broadcasting ${warn_sec}s countdown to ${players} player(s)..."
     mist_rpc "countdown" "$(jq -nc --argjson s "${warn_sec}" --arg r "${reason}" '{seconds: $s, reason: $r}')" | jq '.result'
     sleep "${warn_sec}"
@@ -719,6 +781,115 @@ case "${cmd}" in
       echo "[bellwright-ctl] Countdown elapsed; triggering graceful Mist shutdown for auto-update..."
       mist_rpc "shutdown" null | jq '.result'
     fi
+    ;;
+
+  reboot)
+    if_empty=0
+    warn_sec=""
+    while (( $# > 0 )); do
+      case "$1" in
+        --if-empty)
+          if_empty=1
+          shift
+          ;;
+        --warn)
+          (( $# >= 2 )) || { echo "Usage: bellwright-ctl reboot [--if-empty] [--warn <seconds>]" >&2; exit 2; }
+          warn_sec="$2"
+          [[ "${warn_sec}" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --warn seconds must be a positive integer, got '${warn_sec}'" >&2; exit 2; }
+          shift 2
+          ;;
+        *)
+          echo "Usage: bellwright-ctl reboot [--if-empty] [--warn <seconds>]" >&2
+          exit 2
+          ;;
+      esac
+    done
+
+    status_json="$(mist_rpc "status" null)"
+    players="$(printf '%s' "${status_json}" | jq -r '.result.players // 0')"
+    if (( if_empty == 1 && players > 0 )); then
+      echo "[bellwright-ctl] ${players} player(s) online and --if-empty set; deferring maintenance reboot."
+      exit 0
+    fi
+
+    if (( players == 0 )); then
+      ctl_send_webhook "update" "Bellwright Maintenance Reboot" "Triggering scheduled maintenance reboot (0 players online)." "warn"
+      echo "[bellwright-ctl] 0 players online — triggering graceful Mist shutdown for maintenance reboot..."
+      mist_rpc "shutdown" null | jq '.result'
+      exit 0
+    fi
+
+    if [[ -z "${warn_sec}" ]]; then
+      warn_sec=300
+    fi
+
+    reason="Scheduled server maintenance reboot"
+    ctl_send_webhook "update" "Bellwright Maintenance Reboot" "Broadcasting ${warn_sec}s maintenance reboot countdown (${players} player(s) online)." "warn"
+    echo "[bellwright-ctl] Broadcasting ${warn_sec}s maintenance reboot countdown to ${players} player(s)..."
+    mist_rpc "countdown" "$(jq -nc --argjson s "${warn_sec}" --arg r "${reason}" '{seconds: $s, reason: $r}')" | jq '.result'
+    sleep "${warn_sec}"
+    if server_is_running; then
+      echo "[bellwright-ctl] Countdown elapsed; triggering graceful Mist shutdown for maintenance reboot..."
+      mist_rpc "shutdown" null | jq '.result'
+    fi
+    ;;
+
+  metrics)
+    branch="$(resolve_active_branch)"
+    installed_buildid="$(manifest_get_field buildid)"
+    [[ -n "${installed_buildid}" ]] || installed_buildid="unknown"
+
+    up=0
+    world_ready=0
+    players=0
+    max_players=0
+    tick_ms=0
+    memory_mb=0
+    heartbeat_ms=0
+    uptime_s=0
+    game_ver="0"
+
+    if [[ -r "${SECRET_FILE}" ]] && status_json="$(mist_rpc "status" null 2>/dev/null)"; then
+      up=1
+      world_ready="$(printf '%s' "${status_json}" | jq -r 'if .result.world_ready == true then 1 else 0 end')"
+      players="$(printf '%s' "${status_json}" | jq -r '.result.players // 0')"
+      max_players="$(printf '%s' "${status_json}" | jq -r '.result.max_players // 0')"
+      tick_ms="$(printf '%s' "${status_json}" | jq -r '.result.avg_tick_ms // 0')"
+      memory_mb="$(printf '%s' "${status_json}" | jq -r '.result.memory_mb // 0')"
+      heartbeat_ms="$(printf '%s' "${status_json}" | jq -r '.result.heartbeat_age_ms // 0')"
+      uptime_s="$(printf '%s' "${status_json}" | jq -r '.result.uptime_s // 0')"
+      game_ver="$(printf '%s' "${status_json}" | jq -r '(.result.game_version // 0) | tostring')"
+    fi
+
+    cat <<EOF
+# HELP bellwright_build_info Installed Bellwright dedicated server build metadata.
+# TYPE bellwright_build_info gauge
+bellwright_build_info{app_id="${STEAM_APP_ID}",branch="${branch}",buildid="${installed_buildid}",game_version="${game_ver}"} 1
+# HELP bellwright_up Whether the Bellwright Mist admin socket is reachable (1 = up, 0 = down).
+# TYPE bellwright_up gauge
+bellwright_up ${up}
+# HELP bellwright_world_ready Whether the Bellwright world is loaded and ready for players.
+# TYPE bellwright_world_ready gauge
+bellwright_world_ready ${world_ready}
+# HELP bellwright_players_online Number of currently connected players.
+# TYPE bellwright_players_online gauge
+bellwright_players_online ${players}
+# HELP bellwright_players_max Configured maximum concurrent players.
+# TYPE bellwright_players_max gauge
+bellwright_players_max ${max_players}
+# HELP bellwright_tick_duration_ms Average server game-thread tick duration in milliseconds.
+# TYPE bellwright_tick_duration_ms gauge
+bellwright_tick_duration_ms ${tick_ms}
+# HELP bellwright_memory_megabytes Server process memory usage in megabytes.
+# TYPE bellwright_memory_megabytes gauge
+bellwright_memory_megabytes ${memory_mb}
+# HELP bellwright_heartbeat_age_ms Milliseconds elapsed since last UE5 GameThread heartbeat.
+# TYPE bellwright_heartbeat_age_ms gauge
+bellwright_heartbeat_age_ms ${heartbeat_ms}
+# HELP bellwright_uptime_seconds Server process uptime in seconds.
+# TYPE bellwright_uptime_seconds gauge
+bellwright_uptime_seconds ${uptime_s}
+EOF
     ;;
 
   mods)

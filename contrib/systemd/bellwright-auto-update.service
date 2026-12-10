@@ -1,0 +1,16 @@
+[Unit]
+Description=Bellwright Dedicated Server Player-Safe Auto-Update Check
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+SyslogIdentifier=bellwright-auto-update
+WorkingDirectory=/opt/bellwright-server
+ExecStart=/opt/bellwright-server/scripts/ctl.sh update --if-empty
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes

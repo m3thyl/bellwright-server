@@ -42,6 +42,13 @@ umask 077
 : "${MIN_RECOMMENDED_RAM_MIB:=6144}"
 : "${SERVER_PASSWORD_FILE:=/run/secrets/server_password}"
 : "${SERVER_PASSWORD:=}"
+: "${WEBHOOK_URL_FILE:=/run/secrets/webhook_url}"
+: "${WEBHOOK_URL:=}"
+: "${WEBHOOK_EVENTS:=start,ready,update,stop,crash}"
+: "${AUTO_UPDATE_INTERVAL_MINUTES:=0}"
+: "${AUTO_UPDATE_IF_EMPTY:=1}"
+: "${AUTO_UPDATE_WARN_SECONDS:=300}"
+: "${SETUP_ONLY:=0}"
 
 if ! current_user="$(id -un 2>/dev/null)" || [[ -z "${current_user}" || "${current_user}" =~ ^[0-9]+$ ]]; then
   current_user="bellwright"
@@ -98,6 +105,16 @@ validate_uint "LOG_RETENTION_COUNT" "${LOG_RETENTION_COUNT}"
 validate_uint "SAVE_SNAPSHOT_RETENTION" "${SAVE_SNAPSHOT_RETENTION}"
 validate_uint "MIN_FREE_DISK_GB" "${MIN_FREE_DISK_GB}"
 validate_uint "MIN_RECOMMENDED_RAM_MIB" "${MIN_RECOMMENDED_RAM_MIB}"
+validate_uint "AUTO_UPDATE_INTERVAL_MINUTES" "${AUTO_UPDATE_INTERVAL_MINUTES}"
+if (( AUTO_UPDATE_INTERVAL_MINUTES > 0 && AUTO_UPDATE_INTERVAL_MINUTES < 5 )); then
+  echo "[entrypoint] ERROR: AUTO_UPDATE_INTERVAL_MINUTES must be 0 (disabled) or >= 5, got '${AUTO_UPDATE_INTERVAL_MINUTES}'" >&2
+  exit 1
+fi
+validate_uint "AUTO_UPDATE_WARN_SECONDS" "${AUTO_UPDATE_WARN_SECONDS}"
+if (( AUTO_UPDATE_INTERVAL_MINUTES > 0 && AUTO_UPDATE_WARN_SECONDS < 10 )); then
+  echo "[entrypoint] ERROR: AUTO_UPDATE_WARN_SECONDS must be >= 10 when AUTO_UPDATE_INTERVAL_MINUTES > 0, got '${AUTO_UPDATE_WARN_SECONDS}'" >&2
+  exit 1
+fi
 validate_port "GAME_PORT" "${GAME_PORT}"
 validate_port "QUERY_PORT" "${QUERY_PORT}"
 validate_port "PING_PORT" "${PING_PORT}"
@@ -239,8 +256,85 @@ MANIFEST_PATH="${INSTALL_DIR}/steamapps/appmanifest_${STEAM_APP_ID}.acf"
 SERVER_PID=""
 CHILD_PID=""
 SETTINGS_SYNC_PID=""
+AUTO_UPDATE_PID=""
 CPU_ISA_STATUS="unknown"
 SERVER_PASSWORD_NOTICE_LOGGED=0
+ACTIVE_WEBHOOK_URL=""
+WEBHOOK_SOURCE="not present"
+
+if [[ -n "${WEBHOOK_URL_FILE}" && -r "${WEBHOOK_URL_FILE}" ]]; then
+  ACTIVE_WEBHOOK_URL="$(tr -d '\r\n' < "${WEBHOOK_URL_FILE}")"
+  if [[ -n "${ACTIVE_WEBHOOK_URL}" ]]; then
+    WEBHOOK_SOURCE="present via file (redacted)"
+  fi
+elif [[ -n "${WEBHOOK_URL_FILE}" && -e "${WEBHOOK_URL_FILE}" && ! -r "${WEBHOOK_URL_FILE}" ]]; then
+  WEBHOOK_SOURCE="unreadable (${WEBHOOK_URL_FILE} permission denied)"
+fi
+if [[ -z "${ACTIVE_WEBHOOK_URL}" && -n "${WEBHOOK_URL}" ]]; then
+  ACTIVE_WEBHOOK_URL="$(printf '%s' "${WEBHOOK_URL}" | tr -d '\r\n')"
+  if [[ -n "${ACTIVE_WEBHOOK_URL}" ]]; then
+    WEBHOOK_SOURCE="present via env (redacted)"
+  fi
+fi
+unset WEBHOOK_URL
+if [[ -n "${ACTIVE_WEBHOOK_URL}" ]]; then
+  if [[ "${ACTIVE_WEBHOOK_URL}" =~ [[:space:][:cntrl:]] ]] || ! [[ "${ACTIVE_WEBHOOK_URL}" =~ ^https?://.+ ]]; then
+    unset ACTIVE_WEBHOOK_URL
+    echo "[entrypoint] ERROR: Webhook URL must start with https:// or http:// and contain no whitespace or control characters (value redacted)." >&2
+    exit 1
+  fi
+fi
+
+send_webhook() {
+  local event="$1"
+  local title="$2"
+  local msg="$3"
+  local level="${4:-info}"
+  [[ -n "${ACTIVE_WEBHOOK_URL}" ]] || return 0
+  [[ "${WEBHOOK_EVENTS,,}" != "none" ]] || return 0
+  if [[ "${WEBHOOK_EVENTS,,}" != "all" ]]; then
+    local matched=0 ev_tok
+    while IFS= read -r ev_tok; do
+      ev_tok="${ev_tok#"${ev_tok%%[![:space:]]*}"}"
+      ev_tok="${ev_tok%"${ev_tok##*[![:space:]]}"}"
+      if [[ "${ev_tok,,}" == "${event,,}" ]]; then
+        matched=1
+        break
+      fi
+    done < <(printf '%s\n' "${WEBHOOK_EVENTS}" | tr ',;' '\n')
+    (( matched == 1 )) || return 0
+  fi
+
+  local color=3447003
+  case "${level}" in
+    success) color=3066993 ;;
+    warn)    color=15105570 ;;
+    error)   color=15158332 ;;
+  esac
+
+  local iso_ts payload
+  iso_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  case "${ACTIVE_WEBHOOK_URL}" in
+    *discord.com/api/webhooks/*|*discordapp.com/api/webhooks/*)
+      payload="$(jq -nc --arg t "${title}" --arg d "${msg}" --arg s "${SERVER_NAME}" --arg ts "${iso_ts}" --argjson c "${color}" \
+        '{embeds: [{title: $t, description: $d, color: $c, footer: {text: $s}, timestamp: $ts}]}')"
+      ;;
+    *hooks.slack.com/*)
+      payload="$(jq -nc --arg txt "*[${SERVER_NAME}] ${title}*"$'\n'"${msg}" '{text: $txt}')"
+      ;;
+    *)
+      payload="$(jq -nc --arg ev "${event}" --arg lvl "${level}" --arg s "${SERVER_NAME}" --arg t "${title}" --arg d "${msg}" --arg ts "${iso_ts}" \
+        '{event: $ev, level: $lvl, server_name: $s, title: $t, message: $d, timestamp: $ts}')"
+      ;;
+  esac
+
+  curl -fsSL --connect-timeout 5 --max-time 10 \
+    -H 'Content-Type: application/json' \
+    -X POST \
+    -d "${payload}" \
+    "${ACTIVE_WEBHOOK_URL}" >/dev/null 2>&1 \
+    || echo "[entrypoint] WARNING: Failed to deliver '${event}' webhook notification (endpoint redacted)." >&2
+}
 
 check_cpu_portability() {
   local cpuinfo="${BELLWRIGHT_PROC_CPUINFO}"
@@ -439,11 +533,11 @@ print_debug_diagnostics() {
   Identity      : $(id)
   Writable      : install=$(yn_writable "${INSTALL_DIR}"), data=$(yn_writable "${USER_DIR}"), tmp=$(yn_writable "/tmp")
   Install State : exe=${exe_status}, buildid=${build_id:-none}, StateFlags=${state_flags:-none}, betakey=${beta_key:-public}, STRIP_PDB_SYMBOLS=${STRIP_PDB_SYMBOLS}
-  Config        : PLATFORM_MODE=${PLATFORM_MODE}, PUBLIC_IPV6=${PUBLIC_IPV6:-none}, NET_REVISION=${NET_REVISION:-default}, PULL_UPDATES=${PULL_UPDATES}, VALIDATE_ON_UPDATE=${VALIDATE_ON_UPDATE}, STEAMCMD_RETRIES=${STEAMCMD_RETRIES}, STEAM_BRANCH=${STEAM_BRANCH:-public}
+  Config        : PLATFORM_MODE=${PLATFORM_MODE}, PUBLIC_IPV6=${PUBLIC_IPV6:-none}, NET_REVISION=${NET_REVISION:-default}, SETUP_ONLY=${SETUP_ONLY}, AUTO_UPDATE=${AUTO_UPDATE_INTERVAL_MINUTES}m (if_empty=${AUTO_UPDATE_IF_EMPTY}, warn=${AUTO_UPDATE_WARN_SECONDS}s), PULL_UPDATES=${PULL_UPDATES}, VALIDATE_ON_UPDATE=${VALIDATE_ON_UPDATE}, STEAMCMD_RETRIES=${STEAMCMD_RETRIES}, STEAM_BRANCH=${STEAM_BRANCH:-public}
   Ports         : GAME=${GAME_PORT}/udp, QUERY=${QUERY_PORT}/udp, PING=${PING_PORT}/udp, MIST_ADMIN=127.0.0.1:${MIST_ADMIN_PORT}/tcp
   Limits/Logs   : MAX_PLAYERS=${MAX_PLAYERS}, FPS_CAP=${FPS_CAP}, WINEFSYNC=${WINEFSYNC}, MAX_HEARTBEAT_AGE_MS=${MAX_HEARTBEAT_AGE_MS}, SAVE_SNAPSHOT_RETENTION=${SAVE_SNAPSHOT_RETENTION}, LOG_RETENTION_COUNT=${LOG_RETENTION_COUNT}
   UE Flags      : UE_PERF_THREADS=${UE_PERF_THREADS}, UE_WORKER_THREADS=${UE_WORKER_THREADS:-auto}, UE_LOG_CMDS=${UE_LOG_CMDS:-none}, SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM=${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}, UE_INI_OVERRIDES=${#EXTRA_INI_ARGS[@]} override(s), EXTRA_SERVER_ARGS=${#EXTRA_CUSTOM_ARGS[@]} flag(s), GAME_SETTINGS=${#DECLARATIVE_SETTINGS[@]} override(s), WORKSHOP_MODS=${#WORKSHOP_MOD_IDS[@]} configured
-  Secrets       : REQUIRE_SERVER_PASSWORD=${REQUIRE_SERVER_PASSWORD}, server_password=${pw_status}, steam_beta_password=${beta_pw_status}
+  Secrets       : REQUIRE_SERVER_PASSWORD=${REQUIRE_SERVER_PASSWORD}, server_password=${pw_status}, steam_beta_password=${beta_pw_status}, webhook=${WEBHOOK_SOURCE} (events=${WEBHOOK_EVENTS})
 [entrypoint] ====================================================
 EOF
 }
@@ -522,6 +616,10 @@ cleanup() {
     kill -TERM "${SETTINGS_SYNC_PID}" 2>/dev/null || true
     SETTINGS_SYNC_PID=""
   fi
+  if [[ -n "${AUTO_UPDATE_PID}" ]]; then
+    kill -TERM "${AUTO_UPDATE_PID}" 2>/dev/null || true
+    AUTO_UPDATE_PID=""
+  fi
   if [[ -n "${CHILD_PID}" ]]; then
     kill -TERM "${CHILD_PID}" 2>/dev/null || true
     for _ in $(seq 1 10); do
@@ -531,7 +629,7 @@ cleanup() {
     if kill -0 "${CHILD_PID}" 2>/dev/null; then
       kill -KILL "${CHILD_PID}" 2>/dev/null || true
     fi
-    rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock
+    rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock /tmp/bellwright_webhook_url
     exit 143
   fi
   if [[ -n "${SERVER_PID}" ]]; then
@@ -555,7 +653,10 @@ cleanup() {
     fi
   fi
   wineserver -w 2>/dev/null || true
-  rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock
+  rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock /tmp/bellwright_webhook_url
+  if (( graceful == 1 )); then
+    send_webhook "stop" "Bellwright Server Stopped" "${SERVER_NAME} saved world and stopped cleanly." "info"
+  fi
   echo "[entrypoint] Shutdown complete."
   if (( graceful == 1 )); then
     exit 0
@@ -716,6 +817,8 @@ if [[ "${pw_source}" == "file" ]]; then
 elif [[ "${pw_source}" == "env" ]]; then
   log_server_password_env_notice
   export MIST_SERVER_PASSWORD="${pw}"
+elif is_true "${SETUP_ONLY}"; then
+  echo "[entrypoint] SETUP_ONLY=1: Skipping join password requirement during pre-provisioning."
 elif is_true "${REQUIRE_SERVER_PASSWORD}"; then
   unset pw SERVER_PASSWORD
   echo "[entrypoint] ERROR: REQUIRE_SERVER_PASSWORD=1, but neither ${SERVER_PASSWORD_FILE} nor SERVER_PASSWORD is set (or contains an unreplaced placeholder). Populate ./secrets/server_password (mode 0600), set SERVER_PASSWORD, or set REQUIRE_SERVER_PASSWORD=0 explicitly." >&2
@@ -1139,6 +1242,18 @@ if ! grep -q '"ShowCrashDialog"=dword:00000000' "${WINEPREFIX}/user.reg" 2>/dev/
   wineserver -w 2>/dev/null || true
 fi
 
+if is_true "${SETUP_ONLY}"; then
+  wineserver -w 2>/dev/null || true
+  echo "[entrypoint] SETUP_ONLY=1: Game files (buildid $(manifest_get_field buildid)), Workshop mods (${#WORKSHOP_MOD_IDS[@]}), and Wine prefix initialized. Exiting 0."
+  exit 0
+fi
+
+if [[ -n "${ACTIVE_WEBHOOK_URL}" ]]; then
+  printf '%s' "${ACTIVE_WEBHOOK_URL}" > /tmp/bellwright_webhook_url
+  chmod 0600 /tmp/bellwright_webhook_url
+fi
+export WEBHOOK_EVENTS SERVER_NAME
+
 if [[ -z "${MIST_ADMIN_SECRET:-}" ]]; then
   MIST_ADMIN_SECRET="$(openssl rand -hex 32)"
 fi
@@ -1229,6 +1344,7 @@ fi
 cd "${INSTALL_DIR}/Bellwright/Binaries/Win64" || exit 1
 TS="$(date -u +%Y.%m.%d-%H.%M.%S)"
 echo "[entrypoint] Starting BellwrightServer-Win64-Shipping.exe (headless Wine, PLATFORM_MODE=${PLATFORM_MODE}, WINEFSYNC=${WINEFSYNC}, UE_PERF_THREADS=${UE_PERF_THREADS})..."
+send_webhook "start" "Bellwright Server Starting" "Launching ${SERVER_NAME} (buildid $(manifest_get_field buildid), mode=${PLATFORM_MODE}, mods=${#WORKSHOP_MOD_IDS[@]})." "info"
 WINE_ARGS=(
   "./BellwrightServer-Win64-Shipping.exe"
   "Karvenia_08?listen?MaxSessionPlayers=${MAX_PLAYERS}"
@@ -1258,7 +1374,7 @@ else
 fi
 SERVER_PID=$!
 
-reconcile_game_settings() {
+post_boot_ready_worker() {
   local srv_pid="$1"
   shift
   local -a desired=("$@")
@@ -1272,42 +1388,83 @@ reconcile_game_settings() {
     sleep 2
   done
   if (( ready == 0 )); then
-    echo "[entrypoint] WARNING: Timed out waiting for world_ready before applying declarative GAME_SETTINGS." >&2
-    return 0
-  fi
-
-  local live_json=""
-  if ! live_json="$(/usr/local/bin/bellwright-ctl settings --json 2>/dev/null)"; then
-    echo "[entrypoint] WARNING: Failed to read live settings for GAME_SETTINGS reconciliation." >&2
-    return 0
-  fi
-
-  local -a to_apply=()
-  local pair k v cur_val
-  for pair in "${desired[@]}"; do
-    k="${pair%%=*}"
-    v="${pair#*=}"
-    cur_val="$(printf '%s' "${live_json}" | jq -r --arg k "${k}" '(.[] | select(.name == $k) | .value | tostring) // "__MISSING__"' 2>/dev/null || echo "__MISSING__")"
-    if [[ "${cur_val}" != "${v}" ]]; then
-      to_apply+=("${pair}")
+    if (( ${#desired[@]} > 0 )); then
+      echo "[entrypoint] WARNING: Timed out waiting for world_ready before applying declarative GAME_SETTINGS." >&2
     fi
-  done
-
-  if (( ${#to_apply[@]} == 0 )); then
-    echo "[entrypoint] Declarative GAME_SETTINGS (${#desired[@]} key(s)) already match world save; no update needed."
     return 0
   fi
 
-  if /usr/local/bin/bellwright-ctl set "${to_apply[@]}" >/dev/null; then
-    echo "[entrypoint] Applied declarative GAME_SETTINGS: ${to_apply[*]}"
-  else
-    echo "[entrypoint] WARNING: Failed to apply one or more declarative GAME_SETTINGS (${to_apply[*]})." >&2
+  if (( ${#desired[@]} > 0 )); then
+    local live_json=""
+    if ! live_json="$(/usr/local/bin/bellwright-ctl settings --json 2>/dev/null)"; then
+      echo "[entrypoint] WARNING: Failed to read live settings for GAME_SETTINGS reconciliation." >&2
+    else
+      local -a to_apply=()
+      local pair k v cur_val
+      for pair in "${desired[@]}"; do
+        k="${pair%%=*}"
+        v="${pair#*=}"
+        cur_val="$(printf '%s' "${live_json}" | jq -r --arg k "${k}" '(.[] | select(.name == $k) | .value | tostring) // "__MISSING__"' 2>/dev/null || echo "__MISSING__")"
+        if [[ "${cur_val}" != "${v}" ]]; then
+          to_apply+=("${pair}")
+        fi
+      done
+
+      if (( ${#to_apply[@]} == 0 )); then
+        echo "[entrypoint] Declarative GAME_SETTINGS (${#desired[@]} key(s)) already match world save; no update needed."
+      elif /usr/local/bin/bellwright-ctl set "${to_apply[@]}" >/dev/null; then
+        echo "[entrypoint] Applied declarative GAME_SETTINGS: ${to_apply[*]}"
+      else
+        echo "[entrypoint] WARNING: Failed to apply one or more declarative GAME_SETTINGS (${to_apply[*]})." >&2
+      fi
+    fi
   fi
+
+  send_webhook "ready" "Bellwright Server Online" "${SERVER_NAME} is ready for players (save=${SAVE_FILE}, max_players=${MAX_PLAYERS}, buildid=$(manifest_get_field buildid))." "success"
 }
 
-if (( ${#DECLARATIVE_SETTINGS[@]} > 0 )); then
-  reconcile_game_settings "${SERVER_PID}" "${DECLARATIVE_SETTINGS[@]}" &
+auto_update_worker() {
+  local srv_pid="$1"
+  local slp_pid=""
+  trap '[[ -n "${slp_pid}" ]] && kill "${slp_pid}" 2>/dev/null || true; exit 0' TERM INT
+  local interval_sec=$(( AUTO_UPDATE_INTERVAL_MINUTES * 60 ))
+  for _ in $(seq 1 90); do
+    kill -0 "${srv_pid}" 2>/dev/null || return 0
+    if /usr/local/bin/healthcheck.sh >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2 &
+    slp_pid=$!
+    wait "${slp_pid}" || return 0
+    slp_pid=""
+  done
+  while kill -0 "${srv_pid}" 2>/dev/null; do
+    sleep "${interval_sec}" &
+    slp_pid=$!
+    wait "${slp_pid}" || return 0
+    slp_pid=""
+    kill -0 "${srv_pid}" 2>/dev/null || return 0
+    local -a upd_args=(update --warn "${AUTO_UPDATE_WARN_SECONDS}")
+    if is_true "${AUTO_UPDATE_IF_EMPTY}"; then
+      upd_args+=(--if-empty)
+    fi
+    /usr/local/bin/bellwright-ctl "${upd_args[@]}" || echo "[entrypoint] WARNING: Scheduled auto-update check returned non-zero status." >&2
+  done
+}
+
+if (( ${#DECLARATIVE_SETTINGS[@]} > 0 )) || [[ -n "${ACTIVE_WEBHOOK_URL}" ]]; then
+  post_boot_ready_worker "${SERVER_PID}" "${DECLARATIVE_SETTINGS[@]}" &
   SETTINGS_SYNC_PID=$!
+fi
+
+if (( AUTO_UPDATE_INTERVAL_MINUTES > 0 )); then
+  if ! is_true "${PULL_UPDATES}"; then
+    echo "[entrypoint] WARNING: AUTO_UPDATE_INTERVAL_MINUTES=${AUTO_UPDATE_INTERVAL_MINUTES} ignored because PULL_UPDATES=${PULL_UPDATES}." >&2
+  else
+    echo "[entrypoint] Scheduled in-container auto-update loop enabled (every ${AUTO_UPDATE_INTERVAL_MINUTES}m, if_empty=${AUTO_UPDATE_IF_EMPTY}, warn=${AUTO_UPDATE_WARN_SECONDS}s)."
+    auto_update_worker "${SERVER_PID}" &
+    AUTO_UPDATE_PID=$!
+  fi
 fi
 
 EXIT_CODE=0
@@ -1317,6 +1474,16 @@ if [[ -n "${SETTINGS_SYNC_PID}" ]]; then
   wait "${SETTINGS_SYNC_PID}" 2>/dev/null || true
   SETTINGS_SYNC_PID=""
 fi
+if [[ -n "${AUTO_UPDATE_PID}" ]]; then
+  kill -TERM "${AUTO_UPDATE_PID}" 2>/dev/null || true
+  wait "${AUTO_UPDATE_PID}" 2>/dev/null || true
+  AUTO_UPDATE_PID=""
+fi
 wineserver -w 2>/dev/null || true
-rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock
+rm -f /tmp/mist_admin_secret /tmp/mist_admin.lock /tmp/bellwright_webhook_url
+if (( EXIT_CODE == 0 )); then
+  send_webhook "stop" "Bellwright Server Stopped" "${SERVER_NAME} exited cleanly (code 0)." "info"
+else
+  send_webhook "crash" "Bellwright Server Exited Unexpectedly" "${SERVER_NAME} exited with status ${EXIT_CODE}." "error"
+fi
 exit "${EXIT_CODE}"

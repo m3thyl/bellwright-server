@@ -49,6 +49,8 @@ REQUIRED_FILES=(
   contrib/systemd/bellwright-egress-guard.service
   contrib/systemd/bellwright-backup.service
   contrib/systemd/bellwright-backup.timer
+  contrib/systemd/bellwright-auto-update.service
+  contrib/systemd/bellwright-auto-update.timer
   docs/ADMIN-GUIDE.md
   .github/dependabot.yml
   .github/ISSUE_TEMPLATE/bug_report.yml
@@ -177,6 +179,9 @@ for snippet in (
     "PUBLIC_IPV6",
     "NET_REVISION",
     "EXTRA_SERVER_ARGS",
+    "WEBHOOK_URL_FILE",
+    "AUTO_UPDATE_INTERVAL_MINUTES",
+    "SETUP_ONLY",
 ):
     if snippet not in entry_text:
         errors.append(f"image/entrypoint.sh: missing required operational guard/feature {snippet!r}")
@@ -193,6 +198,8 @@ for snippet in (
     "GetPublishedFileDetails",
     "mods)",
     "raw)",
+    "reboot)",
+    "metrics)",
 ):
     if snippet not in ctl_text:
         errors.append(f"image/bellwright-ctl.sh: missing required admin/hygiene feature {snippet!r}")
