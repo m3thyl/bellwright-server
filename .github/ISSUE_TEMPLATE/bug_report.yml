@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a bug with the container image, entrypoint, bellwright-ctl, or Compose stack.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please redact any passwords or private host details before submitting.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: image
+    attributes:
+      label: Image tag / digest
+      placeholder: "ghcr.io/m3thyl/bellwright-server:latest"
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host OS & Docker platform
+      placeholder: "Ubuntu 24.04 / Unraid 7 / TrueNAS SCALE / Portainer"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Output of DEBUG=exit (zero-secret diagnostic summary)
+      description: Run `docker compose run --rm --no-deps -e DEBUG=exit bellwright`
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant sanitized container logs
+      render: text
+    validations:
+      required: false

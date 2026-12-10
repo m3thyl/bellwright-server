@@ -1,0 +1,85 @@
+name: bellwright
+
+services:
+  bellwright:
+    image: ${BELLWRIGHT_IMAGE:-ghcr.io/m3thyl/bellwright-server:latest}
+    platform: linux/amd64
+    build:
+      context: ./image
+      args:
+        BELLWRIGHT_UID: "${BELLWRIGHT_UID:-1000}"
+        BELLWRIGHT_GID: "${BELLWRIGHT_GID:-1000}"
+    container_name: ${BELLWRIGHT_CONTAINER_NAME:-bellwright-server}
+    user: "${BELLWRIGHT_UID:-1000}:${BELLWRIGHT_GID:-1000}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    ports:
+      # Binds all interfaces when BELLWRIGHT_BIND_IP is empty; set BELLWRIGHT_BIND_IP in .env to pin a host IP.
+      # MIST_ADMIN_PORT (27900/tcp) is strictly loopback-only inside the container and must never be published.
+      - "${BELLWRIGHT_BIND_IP:+${BELLWRIGHT_BIND_IP}:}${GAME_PORT:-7850}:${GAME_PORT:-7850}/udp"
+      - "${BELLWRIGHT_BIND_IP:+${BELLWRIGHT_BIND_IP}:}${QUERY_PORT:-27165}:${QUERY_PORT:-27165}/udp"
+      - "${BELLWRIGHT_BIND_IP:+${BELLWRIGHT_BIND_IP}:}${PING_PORT:-27265}:${PING_PORT:-27265}/udp"
+    environment:
+      TZ: "${TZ:-UTC}"
+      SERVER_NAME: "${SERVER_NAME:-Bellwright Dedicated Server}"
+      SAVE_FILE: "${SAVE_FILE:-World}"
+      MAX_PLAYERS: "${MAX_PLAYERS:-8}"
+      GAME_PORT: "${GAME_PORT:-7850}"
+      QUERY_PORT: "${QUERY_PORT:-27165}"
+      PING_PORT: "${PING_PORT:-27265}"
+      FPS_CAP: "${FPS_CAP:-60}"
+      PLATFORM_MODE: "${PLATFORM_MODE:-Steam}"
+      MIST_ADMIN_PORT: "${MIST_ADMIN_PORT:-27900}"
+      PULL_UPDATES: "${PULL_UPDATES:-1}"
+      VALIDATE_ON_UPDATE: "${VALIDATE_ON_UPDATE:-0}"
+      STEAMCMD_RETRIES: "${STEAMCMD_RETRIES:-3}"
+      STEAM_BRANCH: "${STEAM_BRANCH:-}"
+      STEAM_BETA_PASSWORD_FILE: "${STEAM_BETA_PASSWORD_FILE:-/run/secrets/steam_beta_password}"
+      REQUIRE_SERVER_PASSWORD: "${REQUIRE_SERVER_PASSWORD:-1}"
+      SERVER_PASSWORD_FILE: "${SERVER_PASSWORD_FILE:-/run/secrets/server_password}"
+      SERVER_PASSWORD: "${SERVER_PASSWORD:-}"
+      WINEFSYNC: "${WINEFSYNC:-1}"
+      MAX_HEARTBEAT_AGE_MS: "${MAX_HEARTBEAT_AGE_MS:-30000}"
+      SAVE_SNAPSHOT_RETENTION: "${SAVE_SNAPSHOT_RETENTION:-10}"
+      LOG_RETENTION_COUNT: "${LOG_RETENTION_COUNT:-14}"
+      MIN_FREE_DISK_GB: "${MIN_FREE_DISK_GB:-8}"
+      MIN_RECOMMENDED_RAM_MIB: "${MIN_RECOMMENDED_RAM_MIB:-6144}"
+      STRIP_PDB_SYMBOLS: "${STRIP_PDB_SYMBOLS:-0}"
+      UE_PERF_THREADS: "${UE_PERF_THREADS:-0}"
+      UE_WORKER_THREADS: "${UE_WORKER_THREADS:-}"
+      UE_LOG_CMDS: "${UE_LOG_CMDS:-LogSteamSocketsAPI Off, LogNet Warning}"
+      UE_INI_OVERRIDES: "${UE_INI_OVERRIDES:-}"
+      GAME_SETTINGS: "${GAME_SETTINGS:-}"
+      WORKSHOP_MODS: "${WORKSHOP_MODS:-}"
+      DEBUG: "${DEBUG:-0}"
+    volumes:
+      - "${BELLWRIGHT_GAME_FILES_PATH:-./game_files}:/opt/bellwright"
+      - "${BELLWRIGHT_DATA_PATH:-./server_data}:/data"
+      - "./secrets:/run/secrets:ro"
+    deploy:
+      resources:
+        limits:
+          memory: ${BELLWRIGHT_MEMORY_LIMIT:-16G}
+          pids: 512
+    labels:
+      # Use 'bellwright-ctl update --if-empty' for player-safe game and Workshop updates.
+      com.centurylinklabs.watchtower.enable: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: "${BELLWRIGHT_BRIDGE_NAME:-br-bellwright}"

@@ -1,0 +1,38 @@
+# Runtime environment & secrets
+.env
+.env.*
+!.env.example
+/secrets/*
+!/secrets/server_password.example
+
+# Persistent server volumes & backups
+/game_files/*
+!/game_files/.gitkeep
+/server_data/*
+!/server_data/.gitkeep
+/backups/
+
+# Archives, keys, binaries, logs, and save files
+*.age
+*.crt
+*.dll
+*.exe
+*.gpg
+*.gz
+*.key
+*.log
+*.p12
+*.pak
+*.pdb
+*.pem
+*.pfx
+*.sav
+*.sav_backup*
+*.tar
+*.zip
+*.zst
+
+# Editor & OS artifacts
+.DS_Store
+__pycache__/
+*.pyc

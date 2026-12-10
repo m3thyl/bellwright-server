@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest an improvement for the Bellwright Dedicated Server image or tooling.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem or use case
+      description: What operational or portability need does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work while preserving non-root, read-only container hardening?
+    validations:
+      required: true

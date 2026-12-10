@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run source, OpSec, and ShellCheck validator
+        run: ./scripts/validate-source.sh --require-shellcheck
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config -q
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build linux/amd64 image for testing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./image
+          platforms: linux/amd64
+          load: true
+          tags: ghcr.io/m3thyl/bellwright-server:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Multi-UID hardened runtime smoke tests
+        run: |
+          set -Eeuo pipefail
+          for uid_gid in 1000:1000 1025:1025 99:100; do
+            echo "=== Smoke testing UID:GID ${uid_gid} ==="
+
+            # 1. Zero-volume DEBUG=exit under read_only + cap_drop ALL
+            out="$(docker run --rm \
+              --read-only \
+              --cap-drop ALL \
+              --security-opt no-new-privileges:true \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+              --user "${uid_gid}" \
+              -e DEBUG=exit \
+              ghcr.io/m3thyl/bellwright-server:ci 2>&1)"
+            printf '%s\n' "${out}"
+            grep -q "uid=${uid_gid%%:*}" <<< "${out}"
+            grep -q "Wine          : wine-" <<< "${out}"
+
+            # 2. SERVER_PASSWORD fallback notice + strict redaction
+            secret_val="CiRedactionProbe98765"
+            pw_out="$(docker run --rm \
+              --read-only \
+              --cap-drop ALL \
+              --security-opt no-new-privileges:true \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+              --user "${uid_gid}" \
+              -e SERVER_PASSWORD="${secret_val}" \
+              -e DEBUG=exit \
+              ghcr.io/m3thyl/bellwright-server:ci 2>&1)"
+            grep -q "Using SERVER_PASSWORD environment variable fallback" <<< "${pw_out}"
+            grep -q "server_password=present via env (redacted)" <<< "${pw_out}"
+            if grep -Fq "${secret_val}" <<< "${pw_out}"; then
+              echo "ERROR: SERVER_PASSWORD leaked in DEBUG=exit output!" >&2
+              exit 1
+            fi
+
+            # 3. Offline bellwright-ctl smoke test
+            docker run --rm \
+              --read-only \
+              --cap-drop ALL \
+              --security-opt no-new-privileges:true \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+              --user "${uid_gid}" \
+              --entrypoint bellwright-ctl \
+              ghcr.io/m3thyl/bellwright-server:ci --help >/dev/null
+          done
+
+          # 4. Fail-closed REQUIRE_SERVER_PASSWORD=1 check
+          if docker run --rm \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+            --tmpfs /opt/bellwright:rw,uid=1000,gid=1000 \
+            --tmpfs /data:rw,uid=1000,gid=1000 \
+            --user 1000:1000 \
+            -e REQUIRE_SERVER_PASSWORD=1 \
+            ghcr.io/m3thyl/bellwright-server:ci 2>&1 | grep -q "REQUIRE_SERVER_PASSWORD=1"; then
+            echo "PASS: Fail-closed REQUIRE_SERVER_PASSWORD=1 guard verified."
+          else
+            echo "ERROR: Expected fail-closed REQUIRE_SERVER_PASSWORD=1 error." >&2
+            exit 1
+          fi
+
+      - name: Run Trivy image vulnerability scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/m3thyl/bellwright-server:ci
+          scan-type: image
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH

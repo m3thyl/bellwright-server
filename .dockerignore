@@ -1,0 +1,6 @@
+# Restrict Docker build context to image/ even if built from repository root
+*
+!image/Dockerfile
+!image/entrypoint.sh
+!image/healthcheck.sh
+!image/bellwright-ctl.sh

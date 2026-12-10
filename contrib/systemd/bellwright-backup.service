@@ -1,0 +1,18 @@
+[Unit]
+Description=Bellwright Dedicated Server Cold Backup
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+SyslogIdentifier=bellwright-backup
+WorkingDirectory=/opt/bellwright-server
+Environment=BELLWRIGHT_STACK_DIR=/opt/bellwright-server
+ExecStart=/opt/bellwright-server/contrib/backups/backup-bellwright.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/bellwright /opt/bellwright-server/server_data
+PrivateTmp=true
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes

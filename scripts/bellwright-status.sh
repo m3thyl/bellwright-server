@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Read-only, zero-secret host-side JSON telemetry helper for Bellwright Dedicated Server.
+# Combines Docker container health, installed Steam buildid/branch, and live Mist admin
+# telemetry for monitoring tools (Home Assistant, Prometheus, Uptime Kuma, Zabbix, etc.)
+# without exposing the loopback-only Mist admin socket.
+set -Eeuo pipefail
+export LC_ALL=C
+
+CONTAINER_NAME="${BELLWRIGHT_CONTAINER_NAME:-bellwright-server}"
+PRETTY=0
+FAIL_WHEN_UNHEALTHY=0
+
+usage() {
+  cat <<'EOF'
+Usage: bellwright-status.sh [--pretty] [--container <name>] [--fail-when-unhealthy]
+
+Emits valid single-line JSON (or pretty JSON with --pretty) combining Docker container
+state, installed Steam buildid/branch, and live Mist admin status.
+EOF
+}
+
+while (( $# > 0 )); do
+  case "$1" in
+    --pretty)
+      PRETTY=1
+      shift
+      ;;
+    --container)
+      (( $# >= 2 )) || { usage >&2; exit 2; }
+      CONTAINER_NAME="$2"
+      shift 2
+      ;;
+    --fail-when-unhealthy)
+      FAIL_WHEN_UNHEALTHY=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown option '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+command -v docker >/dev/null 2>&1 || { echo "ERROR: docker CLI not found" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not found" >&2; exit 1; }
+
+emit_offline() {
+  local cstatus="$1" chealth="$2"
+  python3 -c '
+import json, sys
+pretty = sys.argv[1] == "1"
+payload = {
+    "container": sys.argv[2],
+    "online": False,
+    "container_status": sys.argv[3],
+    "container_health": sys.argv[4],
+    "world_ready": False,
+    "players": 0,
+    "max_players": 0,
+}
+print(json.dumps(payload, indent=2) if pretty else json.dumps(payload, separators=(",", ":")))
+' "${PRETTY}" "${CONTAINER_NAME}" "${cstatus}" "${chealth}"
+  (( FAIL_WHEN_UNHEALTHY == 1 )) && exit 1
+  exit 0
+}
+
+inspect_out=""
+if ! inspect_out="$(docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${CONTAINER_NAME}" 2>/dev/null)"; then
+  emit_offline "absent" "none"
+fi
+
+container_status="${inspect_out%%|*}"
+container_health="${inspect_out#*|}"
+
+if [[ "${container_status}" != "running" ]]; then
+  emit_offline "${container_status}" "${container_health}"
+fi
+
+mist_json=""
+if ! mist_json="$(docker exec "${CONTAINER_NAME}" bellwright-ctl status 2>/dev/null)"; then
+  emit_offline "${container_status}" "${container_health}"
+fi
+
+manifest_info="$(docker exec "${CONTAINER_NAME}" bash -c '
+  m="${INSTALL_DIR:-/opt/bellwright}/steamapps/appmanifest_${STEAM_APP_ID:-4664430}.acf"
+  if [[ -f "$m" ]]; then
+    bid="$(awk '\''$1 == "\"buildid\"" { gsub(/^"|"$/, "", $2); print $2; exit }'\'' "$m")"
+    br="${STEAM_BRANCH:-}"
+    if [[ -z "$br" ]]; then
+      br="$(awk '\''$1 == "\"betakey\"" { gsub(/^"|"$/, "", $2); print $2; exit }'\'' "$m")"
+    fi
+    printf "%s|%s\n" "${bid:-unknown}" "${br:-public}"
+  else
+    printf "unknown|public\n"
+  fi
+' 2>/dev/null || echo "unknown|public")"
+buildid="${manifest_info%%|*}"
+branch="${manifest_info#*|}"
+
+rc=0
+python3 -c '
+import json, sys
+pretty = sys.argv[1] == "1"
+fail_unhealthy = sys.argv[2] == "1"
+container, cstatus, chealth, buildid, branch = sys.argv[3:8]
+try:
+    mist = json.loads(sys.argv[8])
+    if not isinstance(mist, dict):
+        raise ValueError("not an object")
+except Exception:
+    sys.exit(2)
+
+world_ready = bool(mist.get("world_ready", False))
+payload = {
+    "container": container,
+    "online": world_ready,
+    "container_status": cstatus,
+    "container_health": chealth,
+    "steam_buildid": buildid,
+    "steam_branch": branch,
+}
+payload.update(mist)
+print(json.dumps(payload, indent=2) if pretty else json.dumps(payload, separators=(",", ":")))
+if fail_unhealthy and (chealth != "healthy" or not world_ready):
+    sys.exit(1)
+' "${PRETTY}" "${FAIL_WHEN_UNHEALTHY}" "${CONTAINER_NAME}" "${container_status}" "${container_health}" "${buildid}" "${branch}" "${mist_json}" || rc=$?
+
+if (( rc == 2 )); then
+  emit_offline "${container_status}" "${container_health}"
+fi
+exit "${rc}"
