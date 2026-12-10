@@ -39,7 +39,9 @@ umask 077
 : "${SERVER_PASSWORD_FILE:=/run/secrets/server_password}"
 : "${SERVER_PASSWORD:=}"
 
-current_user="$(id -un 2>/dev/null || echo bellwright)"
+if ! current_user="$(id -un 2>/dev/null)" || [[ -z "${current_user}" || "${current_user}" =~ ^[0-9]+$ ]]; then
+  current_user="bellwright"
+fi
 export HOME="/tmp/bellwright-home"
 export USER="${current_user}"
 export LOGNAME="${current_user}"
