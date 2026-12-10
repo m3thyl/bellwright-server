@@ -1,6 +1,17 @@
-# Bellwright Dedicated Server Administration Guide (`bellwright-ctl`)
+# Bellwright Dedicated Server Administration Guide
 
-This guide documents day-to-day administration of the containerized **Bellwright Dedicated Server** (Steam App ID `4664430`) using `/usr/local/bin/bellwright-ctl` and the host wrapper `./scripts/ctl.sh`. Commands assume you are inside your stack directory (for example `/opt/bellwright-server` or `./`).
+This guide covers day-to-day administration of the containerized **Bellwright Dedicated Server** (Steam App ID `4664430`) using `/usr/local/bin/bellwright-ctl` and the host wrapper `./scripts/ctl.sh`. Commands assume you are inside your stack directory (for example `/opt/bellwright-server` or `./`).
+
+## Contents
+
+1. [Architecture & Access Model](#1-architecture--access-model)
+2. [`bellwright-ctl` & `./scripts/ctl.sh` Reference](#2-bellwright-ctl--scriptsctlsh-reference)
+3. [Saves, Backups, Rollback & Single-Player Import/Export](#3-saves-backups-rollback--single-player-importexport)
+4. [Live Gameplay Settings (`settings` & `set`)](#4-live-gameplay-settings-settings--set)
+5. [Temporary Admin Cheats & Server-Side CVars](#5-temporary-admin-cheats--server-side-cvars)
+6. [Mod Management (`WORKSHOP_MODS` & Local Modkit Mods)](#6-mod-management-workshop_mods--local-modkit-mods)
+7. [Updates, Monitoring & Lifecycle Webhooks](#7-updates-monitoring--lifecycle-webhooks)
+8. [Troubleshooting](#8-troubleshooting)
 
 ---
 
@@ -8,37 +19,40 @@ This guide documents day-to-day administration of the containerized **Bellwright
 
 Bellwright does **not** implement an in-game admin password or network-exposed RCON port:
 
-- **Join Password (`MIST_SERVER_PASSWORD`):** Gates player entry from the in-game server browser. Recommended production storage is `./secrets/server_password` (`mode 0600`, owned by `BELLWRIGHT_UID:BELLWRIGHT_GID`) with `REQUIRE_SERVER_PASSWORD=1` enforced fail-closed. For GUI platforms (Portainer, Unraid, TrueNAS), `SERVER_PASSWORD` is supported as an environment fallback and redacted from all logs and diagnostics.
+- **Join Password (`SERVER_PASSWORD_FILE` / `SERVER_PASSWORD`):** Gates player entry from the in-game server browser. Recommended production storage is `./secrets/server_password` (`mode 0600`, owned by `BELLWRIGHT_UID:BELLWRIGHT_GID`) with `REQUIRE_SERVER_PASSWORD=1` enforced fail-closed. For GUI platforms (Portainer, Unraid, TrueNAS), `SERVER_PASSWORD` is supported as an environment fallback and redacted from all logs and diagnostics.
 - **Loopback Mist Admin Socket (`127.0.0.1:27900/tcp`):** The server's JSON admin listener binds strictly to container loopback `127.0.0.1:${MIST_ADMIN_PORT}`. On every boot, [image/entrypoint.sh](../image/entrypoint.sh) generates an ephemeral 256-bit random `MIST_ADMIN_SECRET` (`openssl rand -hex 32`) into `0600` `/tmp/mist_admin_secret` (never logged to stdout).
-- **Admin Boundary:** Host `docker exec` access is your admin authentication. [image/bellwright-ctl.sh](../image/bellwright-ctl.sh) reads `/tmp/mist_admin_secret` automatically over loopback.
+- **Admin Boundary:** Host `docker exec` access is your admin authentication. [image/bellwright-ctl.sh](../image/bellwright-ctl.sh) reads `/tmp/mist_admin_secret` automatically over loopback and serializes access with `flock`.
 
 ---
 
-## 2. `bellwright-ctl` Command Reference
+## 2. `bellwright-ctl` & `./scripts/ctl.sh` Reference
 
-Run live commands with `docker exec bellwright-server bellwright-ctl <command>` or `./scripts/ctl.sh <command>` (which also adds `./scripts/ctl.sh logs`, `./scripts/ctl.sh game-log`, `./scripts/ctl.sh host-status`, and offline `./scripts/ctl.sh restore [target]`):
+Run live commands with `./scripts/ctl.sh <command>` (recommended on Docker Compose hosts) or directly via `docker exec bellwright-server bellwright-ctl <command>`:
 
-| Command | Purpose | Live / Offline |
+| Command | Scope | Purpose |
 | --- | --- | --- |
-| `status` | Returns JSON telemetry (`uptime_s`, `save_file`, `players`, `max_players`, `heartbeat_age_ms`, `memory_mb`, `avg_tick_ms`, `build`, `game_version`, `world_ready`). | Live |
-| `broadcast <message...>` | Displays an on-screen announcement to all connected players. | Live |
-| `rename <new_name...>` | Renames the live server browser listing without restarting (update `SERVER_NAME` in `.env` to persist across restarts). | Live |
-| `countdown <sec> [reason...]` | Broadcasts a shutdown countdown, flushes a clean world save, and exits cleanly so Docker (`restart: unless-stopped`) auto-restarts and updates (`PULL_UPDATES=1`). | Live |
-| `cancel-countdown` | Cancels an active shutdown countdown before exit. | Live |
-| `save` | Triggers an immediate live `saveworld` flush to `Saved/SaveGames/<SAVE_FILE>_auto.sav`. | Live |
-| `snapshot [label]` | Flushes a live save (if running) and writes a gzip-verified archive `savepoint-<UTC_TS>-<label>.tar.gz` (`0600`) under `/data/servers/default/Backups/`. | Live or Offline |
-| `backups` | Lists built-in UE5 rolling saves (`World_auto.sav*`) and `savepoint-*.tar.gz` archives. | Live or Offline |
-| `restore [target] [--with-config]` | Restores a `savepoint-*.tar.gz` archive or rolling slot (`backup0`); omit `<target>` on a TTY for a numbered interactive picker. Refuses to run while online; creates a `pre-restore` safety snapshot first. | **Offline only** |
-| `settings [--json]` | Lists all 23 live gameplay settings with current values, defaults, and allowed options/ranges (`--json` outputs raw JSON). | Live |
-| `set <k=v> [<k=v> ...]` | Updates one or more gameplay settings live and triggers a world save immediately. | Live |
-| `cheats [status\|on\|off]` | Queries or toggles `mist.Cheats.AllowOnDedicatedServer` live in memory (for brief admin adjustments). | Live |
-| `exec <ue5_command...>` | Executes a UE5 console variable or command on the dedicated server and returns `{handled, output}`. | Live |
-| `raw <mist_cmd> [json_args]` | Sends a raw Mist JSON RPC command (with optional JSON object args) over `127.0.0.1:27900` for forward compatibility with new RPC verbs. | Live |
-| `update-check [--json]` | Compares installed `buildid` against Steam (`api.steamcmd.net` with direct `steamcmd` fallback) on the active branch. | Live or Offline |
-| `update [--if-empty] [--warn <sec>]` | Checks Steam for a newer server build **or** Workshop mod update; if available, triggers a graceful `countdown` / `shutdown` (skipping when players are online if `--if-empty` is set) so Docker auto-restarts and updates (`PULL_UPDATES=1`). | Live |
-| `reboot [--if-empty] [--warn <sec>]` | Triggers a player-safe scheduled maintenance restart (graceful `shutdown` when empty, or `countdown` + `shutdown` after `--warn <sec>`). | Live |
-| `metrics` | Emits Prometheus/OpenMetrics gauges (`bellwright_up`, `world_ready`, `players_online`, `tick_duration_ms`, `memory_megabytes`, `heartbeat_age_ms`, `build_info`). | Live or Offline |
-| `mods [list\|check] [--json]` | Lists installed Workshop & Local mods in `modloadorder.json` priority order, or queries Steam Workshop (`GetPublishedFileDetails/v1/`, App ID `1812450`) for mod updates. | Live or Offline |
+| `status` | Live | Returns JSON telemetry (`uptime_s`, `save_file`, `players`, `max_players`, `memory_mb`, `avg_tick_ms`, `world_ready`). |
+| `broadcast <msg>` | Live | Displays an on-screen announcement to all connected players. |
+| `rename <new_name>` | Live | Renames the live server browser listing (update `SERVER_NAME` in `.env` to persist). |
+| `countdown <sec> [msg]` | Live | Broadcasts a shutdown countdown, flushes a clean world save, and exits cleanly so Docker auto-restarts and updates. |
+| `cancel-countdown` | Live | Cancels an active shutdown countdown before exit. |
+| `save` | Live | Triggers an immediate live `saveworld` flush to `<SAVE_FILE>_auto.sav` under `Saved/SaveGames/`. |
+| `snapshot [label]` | Any | Flushes a live save (if running) and writes a gzip-verified archive under `/data/servers/default/Backups/`. |
+| `backups` | Any | Lists built-in UE5 rolling saves (`World_auto.sav*`) and `savepoint-*.tar.gz` archives. |
+| `restore [target]` | Offline | Restores a savepoint archive or `backup0` (omit target on a TTY for an interactive picker; supports `--with-config`). |
+| `settings [--json]` | Live | Lists all 23 live gameplay settings with current values, defaults, and allowed ranges. |
+| `set <k=v> ...` | Live | Updates one or more gameplay settings live and triggers a world save immediately. |
+| `cheats [status\|on\|off]` | Live | Queries or toggles temporary server-side admin cheats live in memory. |
+| `exec <ue5_cmd>` | Live | Executes a UE5 console variable or command on the dedicated server and returns `{handled, output}`. |
+| `raw <rpc> [json]` | Live | Sends a raw Mist JSON RPC command (with optional JSON object args) over `127.0.0.1:27900`. |
+| `update-check [--json]` | Any | Compares installed `buildid` against Steam (`api.steamcmd.net` with direct `steamcmd` fallback). |
+| `update [--if-empty]` | Live | Checks Steam + Workshop for updates and triggers a graceful restart (supports `--warn <sec>`). |
+| `reboot [--if-empty]` | Live | Triggers a player-safe maintenance restart (graceful shutdown when empty, or countdown with `--warn <sec>`). |
+| `metrics` | Any | Emits Prometheus/OpenMetrics gauges (`bellwright_up`, `world_ready`, `players_online`, `tick_duration_ms`, `memory_megabytes`). |
+| `mods [list\|check]` | Any | Lists installed Workshop & Local mods in priority order, or checks Steam Workshop (App ID `1812450`) for updates. |
+| `logs` | Host | Host wrapper (`./scripts/ctl.sh logs`): tails Docker container stdout (`docker compose logs -f`). |
+| `game-log` | Host | Host wrapper (`./scripts/ctl.sh game-log`): tails the newest `Bellwright-*.log` (`--raw`, `--no-follow`, `-n <N>`). |
+| `host-status` | Host | Host wrapper (`./scripts/ctl.sh host-status`): runs `scripts/bellwright-status.sh --pretty` (or `--prometheus`). |
 
 ### Common Day-to-Day Examples
 
@@ -61,7 +75,7 @@ Run live commands with `docker exec bellwright-server bellwright-ctl <command>` 
 
 ---
 
-## 3. Saving, Loading, Rolling Back, and Importing/Exporting Saves
+## 3. Saves, Backups, Rollback & Single-Player Import/Export
 
 ### 3.1 Live Saves & Labeled Savepoints
 
@@ -89,13 +103,13 @@ cd /opt/bellwright-server
 # 2. Stop the server cleanly
 docker compose stop
 
-# 3. Restore either a savepoint archive or UE5's built-in 'backup0' slot
-#    (automatically saves your current world to savepoint-*-pre-restore.tar.gz first)
-./scripts/ctl.sh restore savepoint-20261209T014950Z-preboot.tar.gz
+# 3. Restore interactively on a TTY (automatically creates a pre-restore safety snapshot first):
+./scripts/ctl.sh restore
 
-# Optional: add --with-config to also restore Saved/Config alongside Saved/SaveGames
-# Optional: restore UE5's previous rolling autosave slot directly:
-# ./scripts/ctl.sh restore backup0
+#    Or pass an explicit savepoint archive or rolling 'backup0' slot:
+#    ./scripts/ctl.sh restore savepoint-20261209T014950Z-preboot.tar.gz
+#    ./scripts/ctl.sh restore backup0
+#    (Add --with-config to also restore Saved/Config alongside Saved/SaveGames)
 
 # 4. Start the server again
 docker compose up -d
@@ -142,7 +156,7 @@ Dumps are written to `Saved/Logs/SaveDump_*.csv` (20+ MiB per run) and automatic
 
 ---
 
-## 4. Live Gameplay Settings Management (`settings` & `set`)
+## 4. Live Gameplay Settings (`settings` & `set`)
 
 All **23** gameplay settings exposed by the server can be inspected and modified live without restarting. Every `bellwright-ctl set` call applies immediately and persists into the world save:
 
@@ -162,31 +176,31 @@ All **23** gameplay settings exposed by the server can be inspected and modified
 
 ### Complete Settings Reference (`23` Settings)
 
-| Key | Label | Type | Default | Allowed Values / Range |
-| --- | --- | --- | --- | --- |
-| `raids_enabled` | Raids enabled | `bool` | `true` | `true`, `false` |
-| `raids_on_outposts_enabled` | Raids on outposts enabled | `bool` | `true` | `true`, `false` |
-| `raid_frequency` | Raid frequency | `enum` | `Medium` | `Low`, `Medium`, `High` |
-| `raid_strength` | Raid strength | `enum` | `Medium` | `Easy`, `Medium`, `Hard`, `VeryHard`, `Impossible` |
-| `brigands_raid_frequency` | Brigands reclamation party frequency | `enum` | `Medium` | `Low`, `Medium`, `High` |
-| `brigands_raid_strength` | Brigands reclamation party strength | `enum` | `Medium` | `Easy`, `Medium`, `Hard`, `VeryHard`, `Impossible` |
-| `bandits_migration_frequency` | Bandits migration frequency | `enum` | `Medium` | `None`, `Low`, `Medium`, `High` |
-| `bandit_patrols_frequency` | Bandit patrols frequency | `enum` | `Medium` | `Low`, `Medium`, `High` |
-| `bandit_patrols_strength` | Bandit patrols strength | `enum` | `Medium` | `Low`, `Medium`, `High` |
-| `multiple_threats_enabled` | Multiple threats at once | `bool` | `false` | `true`, `false` |
-| `food_spoilage_speed` | Food spoilage speed | `number` | `1` | `0.25` .. `2` |
-| `hunger_speed` | Hunger speed | `number` | `1` | `0.25` .. `2` |
-| `equipment_breaking_speed` | Equipment breaking speed | `number` | `1` | `0.25` .. `2` |
-| `skills_learning_speed` | Skill learning speed | `number` | `1` | `0.5` .. `2` |
-| `melee_damage` | Melee damage | `number` | `1` | `0.25` .. `4` |
-| `ranged_damage` | Ranged damage | `number` | `1` | `0.25` .. `4` |
-| `weapon_requirements_enabled` | Weapon skill requirements | `bool` | `true` | `true`, `false` |
-| `armor_requirements_enabled` | Armor skill requirements | `bool` | `true` | `true`, `false` |
-| `fishing_difficulty_preset` | Fishing difficulty preset | `enum` | `Medium` | `Easy`, `Medium`, `Hard`, `VeryHard` |
-| `show_dialogue_choice_effects` | Show dialogue choice effects | `bool` | `true` | `true`, `false` |
-| `village_needs` | Village needs | `number` | `1` | `0.25` .. `2` |
-| `village_needs_prosperity_reward` | Village needs prosperity reward | `number` | `1` | `0.5` .. `2` |
-| `village_needs_prosperity_penalty` | Village needs prosperity penalty | `number` | `1` | `0.25` .. `2` |
+| Key | Default | Allowed Values | Setting |
+| --- | --- | --- | --- |
+| `raids_enabled` | `true` | `true`, `false` | Raids enabled |
+| `raids_on_outposts_enabled` | `true` | `true`, `false` | Raids on outposts enabled |
+| `raid_frequency` | `Medium` | `Low`, `Medium`, `High` | Raid frequency |
+| `raid_strength` | `Medium` | `Easy`, `Medium`, `Hard`, `VeryHard`, `Impossible` | Raid strength |
+| `brigands_raid_frequency` | `Medium` | `Low`, `Medium`, `High` | Brigands reclamation party frequency |
+| `brigands_raid_strength` | `Medium` | `Easy`, `Medium`, `Hard`, `VeryHard`, `Impossible` | Brigands reclamation party strength |
+| `bandits_migration_frequency` | `Medium` | `None`, `Low`, `Medium`, `High` | Bandits migration frequency |
+| `bandit_patrols_frequency` | `Medium` | `Low`, `Medium`, `High` | Bandit patrols frequency |
+| `bandit_patrols_strength` | `Medium` | `Low`, `Medium`, `High` | Bandit patrols strength |
+| `multiple_threats_enabled` | `false` | `true`, `false` | Multiple threats at once |
+| `food_spoilage_speed` | `1` | `0.25` .. `2` | Food spoilage speed |
+| `hunger_speed` | `1` | `0.25` .. `2` | Hunger speed |
+| `equipment_breaking_speed` | `1` | `0.25` .. `2` | Equipment breaking speed |
+| `skills_learning_speed` | `1` | `0.5` .. `2` | Skill learning speed |
+| `melee_damage` | `1` | `0.25` .. `4` | Melee damage |
+| `ranged_damage` | `1` | `0.25` .. `4` | Ranged damage |
+| `weapon_requirements_enabled` | `true` | `true`, `false` | Weapon skill requirements |
+| `armor_requirements_enabled` | `true` | `true`, `false` | Armor skill requirements |
+| `fishing_difficulty_preset` | `Medium` | `Easy`, `Medium`, `Hard`, `VeryHard` | Fishing difficulty preset |
+| `show_dialogue_choice_effects` | `true` | `true`, `false` | Show dialogue choice effects |
+| `village_needs` | `1` | `0.25` .. `2` | Village needs |
+| `village_needs_prosperity_reward` | `1` | `0.5` .. `2` | Village needs prosperity reward |
+| `village_needs_prosperity_penalty` | `1` | `0.25` .. `2` | Village needs prosperity penalty |
 
 ---
 
@@ -217,57 +231,35 @@ Server-side cheat RPCs are gated by `mist.Cheats.AllowOnDedicatedServer` (defaul
 
 ### 5.2 Useful Server-Side CVars (`exec` & `UE_INI_OVERRIDES`)
 
-| CVar | Effect | Live (`bellwright-ctl exec`) | Persistent (`.env` `UE_INI_OVERRIDES`) |
-| --- | --- | --- | --- |
-| `mist.DisableDeathItemDrop` | Prevents dropping items on death (`1` = keep inventory, `0` = default). | `bellwright-ctl exec "mist.DisableDeathItemDrop 1"` | `Engine:[SystemSettings]:mist.DisableDeathItemDrop=1` |
-| `mist.GlobalDamageMultiplier` | Scales global combat damage (default `1.0`). | `bellwright-ctl exec "mist.GlobalDamageMultiplier 1.0"` | `Engine:[SystemSettings]:mist.GlobalDamageMultiplier=1.0` |
-| `Mist.Navigation.NavmeshLocationCheck` | Auto-unstucks characters/horses off navmesh (`0` = off, `1` = log, `2` = teleport). | `bellwright-ctl exec "Mist.Navigation.NavmeshLocationCheck 2"` | `Engine:[SystemSettings]:Mist.Navigation.NavmeshLocationCheck=2` |
-| `Mist.Building.SkipRequireWaterChecks` | Allows placing water-dependent structures anywhere (`1` = skip). | `bellwright-ctl exec "Mist.Building.SkipRequireWaterChecks 1"` | `Engine:[SystemSettings]:Mist.Building.SkipRequireWaterChecks=1` |
-| `Mist.Building.SkipNeutralSettlementsChecks` | Allows building near neutral villages (`1` = skip). | `bellwright-ctl exec "Mist.Building.SkipNeutralSettlementsChecks 1"` | `Engine:[SystemSettings]:Mist.Building.SkipNeutralSettlementsChecks=1` |
-| `t.MaxFps` | Adjusts live UE5 server tick-rate ceiling. | `bellwright-ctl exec "t.MaxFps 60"` | Configured via `FPS_CAP=60` in `.env` |
+| CVar | Default | Effect |
+| --- | --- | --- |
+| `mist.DisableDeathItemDrop` | `0` | Prevents dropping items on death (`1` = keep inventory). |
+| `mist.GlobalDamageMultiplier` | `1.0` | Scales global combat damage. |
+| `Mist.Navigation.NavmeshLocationCheck` | `0` | Auto-unstucks characters/horses off navmesh (`1` = log, `2` = teleport). |
+| `Mist.Building.SkipRequireWaterChecks` | `0` | Allows placing water-dependent structures anywhere (`1` = skip). |
+| `Mist.Building.SkipNeutralSettlementsChecks` | `0` | Allows building near neutral villages (`1` = skip). |
+| `t.MaxFps` | `60` | Adjusts live UE5 server tick-rate ceiling (persist via `FPS_CAP` in `.env`). |
 
-Multiple overrides are semicolon-separated in `.env`:
+Apply any CVar **live** (in memory until restart) with `./scripts/ctl.sh exec`:
 
 ```bash
-UE_INI_OVERRIDES=Engine:[SystemSettings]:mist.DisableDeathItemDrop=1;Engine:[SystemSettings]:Mist.Navigation.NavmeshLocationCheck=2
+./scripts/ctl.sh exec "mist.DisableDeathItemDrop 1"
+./scripts/ctl.sh exec "Mist.Navigation.NavmeshLocationCheck 2"
+```
+
+Persist CVars **across restarts** using semicolon-separated `Engine:[SystemSettings]:<CVar>=<Value>` entries in `.env` (then run `docker compose up -d`):
+
+```bash
+UE_INI_OVERRIDES="Engine:[SystemSettings]:mist.DisableDeathItemDrop=1;Engine:[SystemSettings]:Mist.Navigation.NavmeshLocationCheck=2"
 ```
 
 ---
 
-## 6. Updates, Steam Preview Branches, Tuning & Monitoring
-
-- **Applying `.env` Changes:** Docker Compose does **not** re-read `.env` on `docker compose restart`. Always run `docker compose up -d` after editing `.env`.
-- **Crossplay IPv6, Protocol Skew & Extra Flags:** In `PLATFORM_MODE=Crossplay` (Steam + Windows Xbox PC App / GDK), set `PUBLIC_IPV6=auto` or a literal IPv6 address (e.g. `2001:db8::10`) to pass `-multihome=:: -PublicIPv6=...` behind IPv4 CGNAT. Use `NET_REVISION=<n>` to override `-NetRevision` during temporary client/server build skew, or `EXTRA_SERVER_ARGS` for additional space-separated UE5 flags starting with `-`.
-- **Inspecting Full UE5 Logs (`./scripts/ctl.sh game-log`):** Tails the newest on-disk `Saved/Logs/Bellwright-*.log` (filtering Wine `GetAdaptersAddresses` noise by default; pass `--raw`, `--no-follow`, or `-n <lines>` as needed).
-- **Player-Aware Updates:**
-  ```bash
-  # Check Steam for a newer buildid on your active branch (no restart)
-  ./scripts/ctl.sh update-check
-
-  # Gracefully restart & update only if a server or Workshop mod update exists AND 0 players are online
-  ./scripts/ctl.sh update --if-empty
-  ```
-- **Steam Preview / Beta Branches (`STEAM_BRANCH`):** Set `STEAM_BRANCH=preview` in `.env` and run `docker compose up -d`; clear `STEAM_BRANCH=` and run `docker compose up -d` to return to `-beta public`.
-- **`.pdb` Symbol Pruning (`STRIP_PDB_SYMBOLS=1`):** Reclaims `~2.2 GiB` of Visual Studio debug symbol files after SteamCMD updates on storage-constrained hosts.
-- **Host-Side JSON & Prometheus Telemetry (`scripts/bellwright-status.sh`):** Emits single-line JSON, pretty JSON (`--pretty`), or Prometheus text exposition format (`--prometheus`) for monitoring tools and `node_exporter` textfile collectors:
-  ```bash
-  ./scripts/bellwright-status.sh --pretty
-  ./scripts/bellwright-status.sh --prometheus
-  ```
-- **In-Container Auto-Updates & Lifecycle Webhooks:** For NAS/GUI hosts without `systemd`, set `AUTO_UPDATE_INTERVAL_MINUTES=60` (with `AUTO_UPDATE_IF_EMPTY=1`) in `.env` — or install [contrib/systemd/bellwright-auto-update.timer](../contrib/systemd/bellwright-auto-update.timer) on `systemd` hosts. Set `WEBHOOK_URL_FILE=/run/secrets/webhook_url` (or `WEBHOOK_URL`) for Discord, Slack, or generic JSON lifecycle notifications (`start`, `ready`, `update`, `stop`, `crash`).
-- **Pre-Provisioning (`SETUP_ONLY=1`):** Run `docker compose run --rm -e SETUP_ONLY=1 bellwright` to download App ID `4664430`, stage `WORKSHOP_MODS`, and initialize `/data/.wine` before starting the server.
-- **Zero-Secret Diagnostics (`DEBUG=exit`):**
-  ```bash
-  docker compose run --rm --no-deps -e DEBUG=exit bellwright
-  ```
-
----
-
-## 7. Mod Management (`WORKSHOP_MODS`, Local Modkit Mods & `bellwright-ctl mods`)
+## 6. Mod Management (`WORKSHOP_MODS` & Local Modkit Mods)
 
 The server loads UE5 Modkit `.pak` / `.utoc` mods from `-ModsDir=Z:\data\servers\default\Mods` (`./server_data/servers/default/Mods/`).
 
-### 7.1 Declarative Steam Workshop Mods (`WORKSHOP_MODS`)
+### 6.1 Declarative Steam Workshop Mods (`WORKSHOP_MODS`)
 
 Set `WORKSHOP_MODS` in `.env` to a comma- or semicolon-separated list of numeric Bellwright Steam Workshop item IDs (App ID `1812450`), ordered **highest-to-lowest priority**:
 
@@ -281,7 +273,7 @@ Apply with `docker compose up -d`. On boot, [image/entrypoint.sh](../image/entry
 3. Parses `modinfo.json` (UTF-8 and UTF-16LE-BOM), stages files atomically through `Mods.staging` into `./server_data/servers/default/Mods/<folderName>/` with `"active": true`, prunes Workshop mods removed from `WORKSHOP_MODS`, and writes `./server_data/servers/default/Saved/Config/modloadorder.json`.
 4. **Never deletes** user-copied Local Modkit folders (`steamId: 0` or absent).
 
-### 7.2 Manual Local Modkit Mods
+### 6.2 Manual Local Modkit Mods
 
 Copy any non-Workshop Modkit mod folder (containing `modinfo.json` and `.pak`/`.utoc`/`.ucas` files) into `./server_data/servers/default/Mods/<ModFolder>/`, match ownership to `BELLWRIGHT_UID:BELLWRIGHT_GID`, and restart:
 
@@ -290,7 +282,7 @@ sudo chown -R 1000:1000 ./server_data/servers/default/Mods/<ModFolder>
 docker compose restart
 ```
 
-### 7.3 Inspecting Mods & Checking Workshop Updates
+### 6.3 Inspecting Mods & Checking Workshop Updates
 
 ```bash
 ./scripts/ctl.sh mods list
@@ -302,3 +294,60 @@ docker compose restart
 - **Compatibility Note:** Only UE5 Modkit `.pak` / `.utoc` mods belong on the dedicated server; client-only DLL injectors (such as UE4SS overlays) belong on the player client. Players should subscribe to the same Steam Workshop mods to match server assets.
 - **`gameVersion` Filtering:** UE5 `LogModLoader` automatically disables mods whose `modinfo.json` `gameVersion` is older than the server's `CurrentGameVersion` (`Mod ... is outdated - treating as disabled`); `./scripts/ctl.sh mods list` displays `gameVer=<N>` so outdated Workshop items are easy to spot.
 - **Client Load-Order & Mismatch Handshake:** Joining clients whose active mod load order differs from `Saved/Config/modloadorder.json` are prompted in-game with the server's exact `WORKSHOP_MODS` priority order. Missing or extra client mods follow each mod's `modinfo.json` `"enforceSameMods"` policy (`WarningOnly` displays a dismissible warning dialog while allowing login; `Enforce` rejects mismatched joins).
+
+---
+
+## 7. Updates, Monitoring & Lifecycle Webhooks
+
+### 7.1 Player-Safe Updates, Branches & Maintenance
+
+- **Applying `.env` Changes:** Docker Compose does **not** re-read `.env` on `docker compose restart`. Always run `docker compose up -d` after editing `.env`.
+- **Manual Player-Safe Updates:**
+  ```bash
+  # Check Steam for a newer buildid on your active branch (no restart)
+  ./scripts/ctl.sh update-check
+
+  # Gracefully restart & update only if a server or Workshop mod update exists AND 0 players are online
+  ./scripts/ctl.sh update --if-empty
+
+  # Scheduled maintenance reboot (immediately if empty, or after a 120s countdown)
+  ./scripts/ctl.sh reboot --if-empty --warn 120
+  ```
+- **Automated Update Checks:**
+  - **NAS / Portainer / Unraid hosts:** Set `AUTO_UPDATE_INTERVAL_MINUTES=60` (with `AUTO_UPDATE_IF_EMPTY=1`) in `.env` and run `docker compose up -d`.
+  - **`systemd` Linux hosts:** Install [contrib/systemd/bellwright-auto-update.service](../contrib/systemd/bellwright-auto-update.service) and [contrib/systemd/bellwright-auto-update.timer](../contrib/systemd/bellwright-auto-update.timer).
+- **Steam Preview / Beta Branches (`STEAM_BRANCH`):** Set `STEAM_BRANCH=preview` in `.env` and run `docker compose up -d` (place private branch passwords in `./secrets/steam_beta_password`, mode `0600`). Clear `STEAM_BRANCH=` and run `docker compose up -d` to return to `public`.
+- **Pre-Provisioning (`SETUP_ONLY=1`) & Disk Savings (`STRIP_PDB_SYMBOLS=1`):** Run `docker compose run --rm -e SETUP_ONLY=1 bellwright` to download App ID `4664430`, stage `WORKSHOP_MODS`, and initialize `/data/.wine` without launching UE5. Set `STRIP_PDB_SYMBOLS=1` in `.env` to reclaim `~2.2 GiB` of `.pdb` debug symbols after updates.
+- **Crossplay IPv6, Protocol Skew & Extra Flags:** In `PLATFORM_MODE=Crossplay`, set `PUBLIC_IPV6=auto` or a literal IPv6 address (e.g. `2001:db8::10`) to pass `-multihome=::` and `-PublicIPv6=...` behind IPv4 CGNAT. Use `NET_REVISION=<n>` for temporary client/server build skew, or `EXTRA_SERVER_ARGS` for additional space-separated UE5 flags starting with `-`.
+
+### 7.2 Logs, Prometheus Metrics & Lifecycle Webhooks
+
+- **Container & Full UE5 Logs:**
+  ```bash
+  ./scripts/ctl.sh logs                              # Docker stdout (entrypoint + filtered UE5 output)
+  ./scripts/ctl.sh game-log                          # Newest on-disk Saved/Logs/Bellwright-*.log
+  ./scripts/ctl.sh game-log --raw --no-follow -n 200 # Unfiltered last 200 lines
+  ```
+- **JSON & Prometheus Telemetry:** `scripts/bellwright-status.sh` emits single-line JSON, pretty JSON (`--pretty`), or Prometheus text exposition format (`--prometheus`) suitable for `node_exporter` textfile collectors:
+  ```bash
+  ./scripts/bellwright-status.sh --pretty
+  ./scripts/bellwright-status.sh --prometheus
+  ```
+- **Discord, Slack & Generic JSON Webhooks:** Put your webhook URL in `./secrets/webhook_url` (`mode 0600`, owned by `BELLWRIGHT_UID:BELLWRIGHT_GID`) or set `WEBHOOK_URL` on GUI hosts. Customize notified events with `WEBHOOK_EVENTS` (`start`, `ready`, `update`, `stop`, `crash`). Webhook URLs are redacted from all logs and `unset` before launching UE5.
+
+---
+
+## 8. Troubleshooting
+
+- **Server crashes immediately on a VM (`Illegal instruction` / `AVX2` warning):** UE5 Win64 requires `x86-64-v3` (`AVX2`). On Proxmox/QEMU/KVM VMs, change the virtual CPU type to `host` or `x86-64-v3` and restart the VM.
+- **`Permission denied` on `/opt/bellwright` or `/data`:** Host bind directories must be writable by `BELLWRIGHT_UID:BELLWRIGHT_GID` (default `1000:1000`). Run `sudo ./scripts/init-host-dirs.sh` after changing `BELLWRIGHT_UID`/`BELLWRIGHT_GID` in `.env`.
+- **Server is running but not visible in the in-game browser:**
+  1. Confirm `./scripts/ctl.sh status` reports `"world_ready": true` (first boot takes ~2–5 minutes to download and initialize).
+  2. In Bellwright's server browser, enable **Show Password Protected** (required because `REQUIRE_SERVER_PASSWORD=1` is enabled by default).
+  3. In `PLATFORM_MODE=Crossplay`, verify your router forwards **UDP** (not TCP) `7850`, `27165`, and `27265` — or configure `PUBLIC_IPV6` if your ISP uses IPv4 CGNAT.
+- **`.env` edits did not take effect:** Run `docker compose up -d` (not `docker compose restart`) so Docker Compose recreates the container with the updated environment.
+- **Workshop mod installed but missing in-game:** Run `./scripts/ctl.sh mods list` and check `gameVer=<N>`. UE5 disables mods built for an older game version until the mod author updates them on Steam Workshop.
+- **Collecting sanitized diagnostics for bug reports:**
+  ```bash
+  docker compose run --rm --no-deps -e DEBUG=exit bellwright
+  ```
