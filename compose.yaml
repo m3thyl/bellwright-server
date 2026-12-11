@@ -39,6 +39,7 @@ services:
       QUERY_PORT: "${QUERY_PORT:-27165}"
       PING_PORT: "${PING_PORT:-27265}"
       FPS_CAP: "${FPS_CAP:-60}"
+      PAUSE_WHEN_EMPTY: "${PAUSE_WHEN_EMPTY:-1}"
       PLATFORM_MODE: "${PLATFORM_MODE:-Steam}"
       PUBLIC_IPV6: "${PUBLIC_IPV6:-}"
       NET_REVISION: "${NET_REVISION:-}"

@@ -23,6 +23,7 @@
   <Config Name="Timezone" Target="TZ" Default="UTC" Description="Container timezone (e.g. UTC, America/Chicago)." Type="Variable" Display="always" Required="false" Mask="false">UTC</Config>
   <Config Name="Declarative Gameplay Settings" Target="GAME_SETTINGS" Default="" Description="Optional semicolon-separated gameplay overrides (e.g. raid_frequency=Low;food_spoilage_speed=0.5)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Steam Workshop Mods" Target="WORKSHOP_MODS" Default="" Description="Optional comma-separated Steam Workshop IDs (App ID 1812450), highest priority first." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Pause When Empty" Target="PAUSE_WHEN_EMPTY" Default="1" Description="1 pauses world simulation when 0 players are online (safe default); 0 passes -NoPauseWhenEmpty so villagers keep working 24/7." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
   <Config Name="Auto-Update Interval (Minutes)" Target="AUTO_UPDATE_INTERVAL_MINUTES" Default="0" Description="Optional in-container update check interval (0 = disabled, or &gt;= 5 minutes; skips when players online)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
   <Config Name="Lifecycle Webhook URL" Target="WEBHOOK_URL" Default="" Description="Optional Discord, Slack, or generic JSON webhook URL (redacted everywhere)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
 </Container>

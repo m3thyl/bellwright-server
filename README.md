@@ -205,6 +205,7 @@ See [docs/ADMIN-GUIDE.md](docs/ADMIN-GUIDE.md) for all 23 gameplay setting keys,
 | `SAVE_FILE` | `World` | World save slot prefix (`<SAVE_FILE>_auto.sav`). |
 | `MAX_PLAYERS` | `8` | Maximum concurrent players (`MaxSessionPlayers`). |
 | `FPS_CAP` | `60` | Server tick-rate ceiling (`-ServerFpsCap`). |
+| `PAUSE_WHEN_EMPTY` | `1` | Pause world simulation when `0` players are online (`0` passes `-NoPauseWhenEmpty`). |
 | `REQUIRE_SERVER_PASSWORD` | `1` | Fail closed (`1`) if no join password is configured. |
 | `SERVER_PASSWORD_FILE` | *(secret file)* | Recommended `0600` password file (default `/run/secrets/server_password`). |
 | `SERVER_PASSWORD` | *(empty)* | Optional env fallback for GUI hosts when `SERVER_PASSWORD_FILE` is unset (redacted everywhere). |

@@ -9,6 +9,7 @@ umask 077
 : "${QUERY_PORT:=27165}"
 : "${PING_PORT:=27265}"
 : "${FPS_CAP:=60}"
+: "${PAUSE_WHEN_EMPTY:=1}"
 : "${PLATFORM_MODE:=Steam}"
 : "${PUBLIC_IPV6:=}"
 : "${NET_REVISION:=}"
@@ -84,6 +85,13 @@ validate_port() {
 
 validate_uint "MAX_PLAYERS" "${MAX_PLAYERS}"
 validate_uint "FPS_CAP" "${FPS_CAP}"
+case "${PAUSE_WHEN_EMPTY,,}" in
+  1|true|yes|on|0|false|no|off) ;;
+  *)
+    echo "[entrypoint] ERROR: PAUSE_WHEN_EMPTY must be a boolean (1/0, true/false, yes/no, on/off), got '${PAUSE_WHEN_EMPTY}'" >&2
+    exit 1
+    ;;
+esac
 validate_uint "STEAMCMD_RETRIES" "${STEAMCMD_RETRIES}"
 if (( STEAMCMD_RETRIES < 1 )); then
   echo "[entrypoint] ERROR: STEAMCMD_RETRIES must be >= 1, got '${STEAMCMD_RETRIES}'" >&2
@@ -543,7 +551,7 @@ print_debug_diagnostics() {
   Install State : exe=${exe_status}, buildid=${build_id:-none}, StateFlags=${state_flags:-none}, betakey=${beta_key:-public}, STRIP_PDB_SYMBOLS=${STRIP_PDB_SYMBOLS}
   Config        : PLATFORM_MODE=${PLATFORM_MODE}, PUBLIC_IPV6=${PUBLIC_IPV6:-none}, NET_REVISION=${NET_REVISION:-default}, SETUP_ONLY=${SETUP_ONLY}, AUTO_UPDATE=${AUTO_UPDATE_INTERVAL_MINUTES}m (if_empty=${AUTO_UPDATE_IF_EMPTY}, warn=${AUTO_UPDATE_WARN_SECONDS}s), PULL_UPDATES=${PULL_UPDATES}, VALIDATE_ON_UPDATE=${VALIDATE_ON_UPDATE}, STEAMCMD_RETRIES=${STEAMCMD_RETRIES}, STEAM_BRANCH=${STEAM_BRANCH:-public}
   Ports         : GAME=${GAME_PORT}/udp, QUERY=${QUERY_PORT}/udp, PING=${PING_PORT}/udp, MIST_ADMIN=127.0.0.1:${MIST_ADMIN_PORT}/tcp
-  Limits/Logs   : MAX_PLAYERS=${MAX_PLAYERS}, FPS_CAP=${FPS_CAP}, WINEFSYNC=${WINEFSYNC}, MAX_HEARTBEAT_AGE_MS=${MAX_HEARTBEAT_AGE_MS}, SAVE_SNAPSHOT_RETENTION=${SAVE_SNAPSHOT_RETENTION}, LOG_RETENTION_COUNT=${LOG_RETENTION_COUNT}
+  Limits/Logs   : MAX_PLAYERS=${MAX_PLAYERS}, FPS_CAP=${FPS_CAP}, PAUSE_WHEN_EMPTY=${PAUSE_WHEN_EMPTY}, WINEFSYNC=${WINEFSYNC}, MAX_HEARTBEAT_AGE_MS=${MAX_HEARTBEAT_AGE_MS}, SAVE_SNAPSHOT_RETENTION=${SAVE_SNAPSHOT_RETENTION}, LOG_RETENTION_COUNT=${LOG_RETENTION_COUNT}
   UE Flags      : UE_PERF_THREADS=${UE_PERF_THREADS}, UE_WORKER_THREADS=${UE_WORKER_THREADS:-auto}, UE_LOG_CMDS=${UE_LOG_CMDS:-none}, SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM=${SUPPRESS_STEAMSOCKETS_ADAPTER_SPAM}, UE_INI_OVERRIDES=${#EXTRA_INI_ARGS[@]} override(s), EXTRA_SERVER_ARGS=${#EXTRA_CUSTOM_ARGS[@]} flag(s), GAME_SETTINGS=${#DECLARATIVE_SETTINGS[@]} override(s), WORKSHOP_MODS=${#WORKSHOP_MOD_IDS[@]} configured
   Secrets       : REQUIRE_SERVER_PASSWORD=${REQUIRE_SERVER_PASSWORD}, server_password=${pw_status}, steam_beta_password=${beta_pw_status}, webhook=${WEBHOOK_SOURCE} (events=${WEBHOOK_EVENTS})
 [entrypoint] ====================================================
@@ -1365,9 +1373,16 @@ if [[ -n "${UE_WORKER_THREADS}" ]]; then
   EXTRA_PERF_ARGS+=(-NumberOfWorkerThreadsServer="${UE_WORKER_THREADS}")
 fi
 
+EXTRA_SIM_ARGS=()
+if ! is_true "${PAUSE_WHEN_EMPTY}"; then
+  if [[ " ${EXTRA_CUSTOM_ARGS[*]} " != *" -NoPauseWhenEmpty "* ]]; then
+    EXTRA_SIM_ARGS+=(-NoPauseWhenEmpty)
+  fi
+fi
+
 cd "${INSTALL_DIR}/Bellwright/Binaries/Win64" || exit 1
 TS="$(date -u +%Y.%m.%d-%H.%M.%S)"
-echo "[entrypoint] Starting BellwrightServer-Win64-Shipping.exe (headless Wine, PLATFORM_MODE=${PLATFORM_MODE}, sync=${WINE_SYNC_MODE}, UE_PERF_THREADS=${UE_PERF_THREADS})..."
+echo "[entrypoint] Starting BellwrightServer-Win64-Shipping.exe (headless Wine, PLATFORM_MODE=${PLATFORM_MODE}, sync=${WINE_SYNC_MODE}, PAUSE_WHEN_EMPTY=${PAUSE_WHEN_EMPTY}, UE_PERF_THREADS=${UE_PERF_THREADS})..."
 send_webhook "start" "Bellwright Server Starting" "Launching ${SERVER_NAME} (buildid $(manifest_get_field buildid), mode=${PLATFORM_MODE}, mods=${#WORKSHOP_MOD_IDS[@]})." "info"
 WINE_ARGS=(
   "./BellwrightServer-Win64-Shipping.exe"
@@ -1383,6 +1398,7 @@ WINE_ARGS=(
   -QueryPort="${QUERY_PORT}"
   -PingPort="${PING_PORT}"
   -ServerFpsCap="${FPS_CAP}"
+  "${EXTRA_SIM_ARGS[@]}"
   -nullrhi
   -unattended
   "${EXTRA_PERF_ARGS[@]}"

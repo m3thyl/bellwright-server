@@ -187,6 +187,8 @@ for snippet in (
     "SETUP_ONLY",
     "sav_is_truncated_or_zeroed",
     "/dev/ntsync",
+    "PAUSE_WHEN_EMPTY",
+    "-NoPauseWhenEmpty",
 ):
     if snippet not in entry_text:
         errors.append(f"image/entrypoint.sh: missing required operational guard/feature {snippet!r}")

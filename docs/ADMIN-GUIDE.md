@@ -87,6 +87,7 @@ Run live commands with `./scripts/ctl.sh <command>` (recommended on Docker Compo
 ./scripts/ctl.sh snapshot before-brigand-raid
 ```
 
+- **Manual Save Refusal States:** A live `./scripts/ctl.sh save` (`saveworld`) may temporarily refuse with `in_combat`, `travel_pending`, `not_in_progress`, or `no_world` if players are mid-fight or loading; retry once clear (graceful `shutdown` / `countdown` queues the final save automatically on exit).
 - **Automatic Deduplicated Pre-Boot Savepoints:** On every container start/restart, `entrypoint.sh` hashes `Saved/SaveGames` (`.last-preboot.sha256`). If the primary save (`<SAVE_FILE>_auto.sav`) appears truncated (`< 64` bytes) or zero-filled, pre-boot rotation is skipped with a warning so healthy archives are never rotated out. Otherwise, if saves changed since the last boot, it archives `Saved/SaveGames` + `Saved/Config` (excluding `CrashReportClient`) into `/data/servers/default/Backups/savepoint-<UTC_TS>-preboot.tar.gz` (`0600`, keeping the newest `SAVE_SNAPSHOT_RETENTION=10` archives).
 - **Optional Cold Backups:** Pair with [contrib/backups/backup-bellwright.sh](../contrib/backups/backup-bellwright.sh) (`zstd` + optional `age` encryption, verified with [contrib/backups/verify-backup.sh](../contrib/backups/verify-backup.sh)) and [contrib/systemd/bellwright-backup.timer](../contrib/systemd/bellwright-backup.timer).
 
@@ -318,6 +319,7 @@ docker compose restart
   - **`systemd` Linux hosts:** Install [contrib/systemd/bellwright-auto-update.service](../contrib/systemd/bellwright-auto-update.service) and [contrib/systemd/bellwright-auto-update.timer](../contrib/systemd/bellwright-auto-update.timer).
 - **Steam Preview / Beta Branches (`STEAM_BRANCH`):** Set `STEAM_BRANCH=preview` in `.env` and run `docker compose up -d` (place private branch passwords in `./secrets/steam_beta_password`, mode `0600`). Clear `STEAM_BRANCH=` and run `docker compose up -d` to return to `public`.
 - **Pre-Provisioning (`SETUP_ONLY=1`) & Disk Savings (`STRIP_PDB_SYMBOLS=1`):** Run `docker compose run --rm -e SETUP_ONLY=1 bellwright` to download App ID `4664430`, stage `WORKSHOP_MODS`, and initialize `/data/.wine` without launching UE5. Set `STRIP_PDB_SYMBOLS=1` in `.env` to reclaim `~2.2 GiB` of `.pdb` debug symbols after updates.
+- **Empty-Server Pause (`PAUSE_WHEN_EMPTY`):** Defaults to `1` (`[EmptyServerPause]` pauses world time and raids while `0` players are connected). Set `PAUSE_WHEN_EMPTY=0` in `.env` and run `docker compose up -d` to pass `-NoPauseWhenEmpty` so villagers keep working 24/7 while offline.
 - **Crossplay IPv6, Protocol Skew & Extra Flags:** In `PLATFORM_MODE=Crossplay`, set `PUBLIC_IPV6=auto` or a literal IPv6 address (e.g. `2001:db8::10`) to pass `-multihome=::` and `-PublicIPv6=...` behind IPv4 CGNAT. Use `NET_REVISION=<n>` for temporary client/server build skew, or `EXTRA_SERVER_ARGS` for additional space-separated UE5 flags starting with `-`.
 
 ### 7.2 Logs, Prometheus Metrics & Lifecycle Webhooks
