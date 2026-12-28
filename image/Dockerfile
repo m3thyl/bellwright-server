@@ -66,6 +66,8 @@ RUN test "${BELLWRIGHT_UID}" -gt 0 && test "${BELLWRIGHT_GID}" -gt 0 && \
     chmod 0755 /home/steam && \
     chmod -R a+rX /home/steam/steamcmd
 
+ENV HOME=/tmp/bellwright-home
+
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY healthcheck.sh /usr/local/bin/healthcheck.sh
 COPY bellwright-ctl.sh /usr/local/bin/bellwright-ctl

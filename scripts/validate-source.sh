@@ -123,6 +123,8 @@ if "USER ${BELLWRIGHT_UID}:${BELLWRIGHT_GID}" not in dockerfile_text:
     errors.append("image/Dockerfile: must switch to non-root USER ${BELLWRIGHT_UID}:${BELLWRIGHT_GID}")
 if "/usr/sbin/nologin" not in dockerfile_text or "/tmp/bellwright-home" not in dockerfile_text:
     errors.append("image/Dockerfile: must configure nologin bellwright identity with writable /tmp/bellwright-home")
+if "ENV HOME=/tmp/bellwright-home" not in dockerfile_text:
+    errors.append("image/Dockerfile: must set ENV HOME=/tmp/bellwright-home for arbitrary non-root exec/run invocations")
 if "HEALTHCHECK" not in dockerfile_text or "--start-period=300s" not in dockerfile_text:
     errors.append("image/Dockerfile: missing HEALTHCHECK directive with --start-period=300s")
 if "rm -rf /var/lib/apt/lists/*" not in dockerfile_text:
@@ -305,9 +307,14 @@ for wf_file in sorted((root / ".github/workflows").glob("*.yml")):
             errors.append(f"{wf_rel}:{line_no}: GitHub Action must be pinned by 40-char commit SHA: {m.group(1)}")
 
 backup_text = (root / "contrib/backups/backup-bellwright.sh").read_text(encoding="utf-8")
-for snippet in ("--numeric-owner", "BELLWRIGHT_POST_BACKUP_HEALTH_TIMEOUT", "BELLWRIGHT_SKIP_UNCHANGED_BACKUP", "EXIT INT TERM"):
+for snippet in ("--numeric-owner", "BELLWRIGHT_POST_BACKUP_HEALTH_TIMEOUT", "BELLWRIGHT_SKIP_UNCHANGED_BACKUP", "EXIT INT TERM", "offline --force archive"):
     if snippet not in backup_text:
         errors.append(f"contrib/backups/backup-bellwright.sh: missing required safeguard {snippet!r}")
+
+host_ctl_text = (root / "scripts/ctl.sh").read_text(encoding="utf-8")
+for snippet in ("update|reboot)", "parked offline"):
+    if snippet not in host_ctl_text:
+        errors.append(f"scripts/ctl.sh: missing parked-container safeguard {snippet!r}")
 
 guard_text = (root / "contrib/nftables/bellwright-egress-guard.sh").read_text(encoding="utf-8")
 for snippet in ("chain prerouting", "ingress_guard", "ct status dnat", 'iifname "${BRIDGE_NAME}" ip daddr @private_ipv4 counter drop'):

@@ -1,12 +1,28 @@
 #!/usr/bin/env bash
 # Host-side convenience wrapper for Bellwright Dedicated Server administration.
 # Forwards commands to 'bellwright-ctl' inside bellwright-server, short-circuits
-# 'logs' / 'host-status', and runs offline 'restore' via 'docker compose run --rm'.
+# 'logs' / 'game-log' / 'host-status', and runs offline 'restore' via 'docker compose run --rm'.
 set -Eeuo pipefail
 export LC_ALL=C
 
 STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONTAINER_NAME="${BELLWRIGHT_CONTAINER_NAME:-bellwright-server}"
+read_env_container() {
+  local env_file="${STACK_DIR}/.env"
+  [[ -r "${env_file}" ]] || return 0
+  awk '
+    /^[[:space:]]*BELLWRIGHT_CONTAINER_NAME=/ {
+      val = substr($0, index($0, "=") + 1)
+      sub(/[[:space:]]+#.*/, "", val)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      gsub(/^["'\'']|["'\'']$/, "", val)
+      sub(/\r$/, "", val)
+      res = val
+    }
+    END { if (res != "") print res }
+  ' "${env_file}"
+}
+CONTAINER_NAME="${BELLWRIGHT_CONTAINER_NAME:-$(read_env_container)}"
+CONTAINER_NAME="${CONTAINER_NAME:-bellwright-server}"
 
 cd "${STACK_DIR}" || exit 1
 
@@ -139,6 +155,24 @@ case "${cmd}" in
       fi
       exec docker compose run "${run_flags[@]}" bellwright "${cmd}" "$@"
     fi
+    ;;
+
+  update|reboot)
+    if [[ "$(docker inspect --format '{{.State.Running}}' "${CONTAINER_NAME}" 2>/dev/null || true)" != "true" ]]; then
+      for arg in "$@"; do
+        if [[ "${arg}" == "--if-empty" ]]; then
+          echo "[$(date -u +%FT%TZ)] Container ${CONTAINER_NAME} is not running (parked offline); skipping '${cmd} --if-empty'."
+          exit 0
+        fi
+      done
+      echo "ERROR: ${CONTAINER_NAME} is not running. Start it with 'docker compose up -d' (which updates automatically when PULL_UPDATES=1)." >&2
+      exit 1
+    fi
+    docker_flags=()
+    if [[ -t 0 && -t 1 ]]; then
+      docker_flags+=(-it)
+    fi
+    exec docker exec "${docker_flags[@]}" "${CONTAINER_NAME}" bellwright-ctl "${cmd}" "$@"
     ;;
 
   *)

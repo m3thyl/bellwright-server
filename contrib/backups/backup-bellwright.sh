@@ -129,14 +129,18 @@ except Exception:
   restarted=0
   if [[ "$(docker inspect --format '{{.State.Running}}' "${container}" 2>/dev/null || true)" == "true" ]]; then
     was_running=1
-  else
-    echo "[$(date -u +%FT%TZ)] Container ${container} is not running (parked offline); skipping cold backup."
+  elif (( FORCE_BACKUP == 0 )); then
+    echo "[$(date -u +%FT%TZ)] Container ${container} is not running (parked offline); skipping cold backup (pass --force for offline archive)."
     exit 0
+  else
+    echo "[$(date -u +%FT%TZ)] Container ${container} is parked offline; proceeding with offline --force archive."
   fi
 
   local fp_file="${backup_dir}/.last-cold-backup.sha256"
   local live_players=0
-  live_players="$(query_live_players)"
+  if (( was_running == 1 )); then
+    live_players="$(query_live_players)"
+  fi
 
   if (( FORCE_BACKUP == 0 && live_players == 0 )) && is_true "${skip_unchanged}"; then
     local pre_fp=""
@@ -181,8 +185,10 @@ except Exception:
   }
   trap on_exit EXIT INT TERM
 
-  echo "[$(date -u +%FT%TZ)] Stopping ${container} for crash-consistent cold backup..."
-  docker compose stop -t 45 bellwright
+  if (( was_running == 1 )); then
+    echo "[$(date -u +%FT%TZ)] Stopping ${container} for crash-consistent cold backup..."
+    docker compose stop -t 45 bellwright
+  fi
 
   local archived_fp=""
   archived_fp="$(compute_saves_fingerprint)"
@@ -226,7 +232,7 @@ except Exception:
 
   restart_container
 
-  if (( health_timeout > 0 )); then
+  if (( was_running == 1 && health_timeout > 0 )); then
     local elapsed=0 status=""
     while (( elapsed < health_timeout )); do
       status="$(docker inspect --format '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo 'unknown')"
@@ -245,7 +251,7 @@ except Exception:
 
   # Record both archived and post-boot settled save fingerprints for idle-day deduplication
   local settled_fp=""
-  if (( live_players == 0 )); then
+  if (( was_running == 1 && live_players == 0 )); then
     sleep 6
   fi
   settled_fp="$(compute_saves_fingerprint)"

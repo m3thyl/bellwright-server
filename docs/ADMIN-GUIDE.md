@@ -315,8 +315,8 @@ docker compose restart
   ./scripts/ctl.sh reboot --if-empty --warn 120
   ```
 - **Automated Update Checks:**
-  - **NAS / Portainer / Unraid hosts:** Set `AUTO_UPDATE_INTERVAL_MINUTES=60` (with `AUTO_UPDATE_IF_EMPTY=1`) in `.env` and run `docker compose up -d`.
-  - **`systemd` Linux hosts:** Install [contrib/systemd/bellwright-auto-update.service](../contrib/systemd/bellwright-auto-update.service) and [contrib/systemd/bellwright-auto-update.timer](../contrib/systemd/bellwright-auto-update.timer).
+  - **Recommended (any Docker host — Compose, Portainer, Unraid, TrueNAS):** Set `AUTO_UPDATE_INTERVAL_MINUTES=60` (with `AUTO_UPDATE_IF_EMPTY=1`) in `.env` and run `docker compose up -d`. The loop runs inside the container, needs no host timer or `docker exec`, and pauses automatically when stopped with `docker compose down`.
+  - **Optional host `systemd` alternative:** Install [contrib/systemd/bellwright-auto-update.service](../contrib/systemd/bellwright-auto-update.service) and [contrib/systemd/bellwright-auto-update.timer](../contrib/systemd/bellwright-auto-update.timer); `./scripts/ctl.sh update --if-empty` exits `0` cleanly when the container is stopped.
 - **Steam Preview / Beta Branches (`STEAM_BRANCH`):** Set `STEAM_BRANCH=preview` in `.env` and run `docker compose up -d` (place private branch passwords in `./secrets/steam_beta_password`, mode `0600`). Clear `STEAM_BRANCH=` and run `docker compose up -d` to return to `public`.
 - **Pre-Provisioning (`SETUP_ONLY=1`) & Disk Savings (`STRIP_PDB_SYMBOLS=1`):** Run `docker compose run --rm -e SETUP_ONLY=1 bellwright` to download App ID `4664430`, stage `WORKSHOP_MODS`, and initialize `/data/.wine` without launching UE5. Set `STRIP_PDB_SYMBOLS=1` in `.env` to reclaim `~2.2 GiB` of `.pdb` debug symbols after updates.
 - **Empty-Server Pause (`PAUSE_WHEN_EMPTY`):** Defaults to `1` (`[EmptyServerPause]` pauses world time and raids while `0` players are connected). Set `PAUSE_WHEN_EMPTY=0` in `.env` and run `docker compose up -d` to pass `-NoPauseWhenEmpty` so villagers keep working 24/7 while offline.

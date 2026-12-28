@@ -6,7 +6,24 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
-CONTAINER_NAME="${BELLWRIGHT_CONTAINER_NAME:-bellwright-server}"
+STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+read_env_container() {
+  local env_file="${STACK_DIR}/.env"
+  [[ -r "${env_file}" ]] || return 0
+  awk '
+    /^[[:space:]]*BELLWRIGHT_CONTAINER_NAME=/ {
+      val = substr($0, index($0, "=") + 1)
+      sub(/[[:space:]]+#.*/, "", val)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      gsub(/^["'\'']|["'\'']$/, "", val)
+      sub(/\r$/, "", val)
+      res = val
+    }
+    END { if (res != "") print res }
+  ' "${env_file}"
+}
+CONTAINER_NAME="${BELLWRIGHT_CONTAINER_NAME:-$(read_env_container)}"
+CONTAINER_NAME="${CONTAINER_NAME:-bellwright-server}"
 PRETTY=0
 PROMETHEUS=0
 FAIL_WHEN_UNHEALTHY=0

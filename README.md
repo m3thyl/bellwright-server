@@ -280,7 +280,7 @@ See [docs/ADMIN-GUIDE.md](docs/ADMIN-GUIDE.md) for all 23 gameplay setting keys,
 - **Optional Host Add-Ons (`contrib/`):**
   - [contrib/nftables/bellwright-egress-guard.sh](contrib/nftables/bellwright-egress-guard.sh) — `nftables` ingress rate-limiter + `br-bellwright` lateral-movement & WAN-egress guard.
   - [contrib/backups/backup-bellwright.sh](contrib/backups/backup-bellwright.sh) & [verify-backup.sh](contrib/backups/verify-backup.sh) — crash-consistent `zstd` (+ optional `age` encryption) cold backups with idle-day deduplication.
-  - [contrib/systemd/bellwright-server.service](contrib/systemd/bellwright-server.service) — `systemd` service, backup timer, and auto-update timer examples for `/opt/bellwright-server`.
+  - [contrib/systemd/bellwright-server.service](contrib/systemd/bellwright-server.service) — `systemd` service, backup timer, and optional host auto-update timer examples for `/opt/bellwright-server` (in-container `AUTO_UPDATE_INTERVAL_MINUTES=60` in `.env` is preferred; the host timer safely no-ops when the stack is stopped).
   - [contrib/unraid/bellwright-server.xml](contrib/unraid/bellwright-server.xml) — Unraid Community Apps XML template.
 - **Zero-Secret Diagnostics:**
   ```bash
